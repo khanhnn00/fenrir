@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Left sidebar (machine header, session cards) | main area (tab bar over terminal and right panel).
+/// Left sidebar (machine header, meetings, session cards) | main area (tab bar over terminal and right panel).
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
 
@@ -39,7 +39,7 @@ struct ContentView: View {
 
     private var title: String {
         if model.activeMachine == nil { return "Fenrir" }
-        return model.showSftp ? "SFTP" : model.activeProject?.name ?? model.activeMachine?.name ?? "Fenrir"
+        return model.showSftp ? "SFTP" : model.showMeetings ? "Meetings" : model.activeProject?.name ?? model.activeMachine?.name ?? "Fenrir"
     }
 }
 
@@ -50,11 +50,16 @@ struct MachineView: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                if !model.activeFiles.isEmpty && !model.showSftp { FileStrip() }
+                if !model.activeFiles.isEmpty && !model.showMeetings && !model.showSftp { FileStrip() }
                 ZStack {
-                    TerminalStack().opacity(model.showSftp || model.shownDoc != nil || model.selectedSession == nil ? 0 : 1)
+                    TerminalStack().opacity(model.showMeetings || model.showSftp || model.shownDoc != nil || model.selectedSession == nil ? 0 : 1)
+                    if let s = model.selectedSession, s.host != nil, !model.showMeetings, !model.showSftp, model.shownDoc == nil {
+                        ReconnectOverlay(item: s)
+                    }
                     if model.showSftp {
                         SftpView(sftp: model.sftp)
+                    } else if model.showMeetings {
+                        MeetingsView(app: model)
                     } else if let d = model.shownDoc {
                         FileView(doc: d)
                     } else if model.selectedSession == nil {
@@ -63,7 +68,7 @@ struct MachineView: View {
                     }
                 }
             }
-            if model.showPanel && !model.showSftp {
+            if model.showPanel && !model.showMeetings && !model.showSftp {
                 Divider()
                 RightPanel()
             }
@@ -86,5 +91,34 @@ struct SidebarResizeHandle: View {
                     model.sidebarWidth = min(max(start + v.translation.width, AppModel.sidebarRange.lowerBound), AppModel.sidebarRange.upperBound)
                 }
                 .onEnded { _ in startWidth = nil })
+    }
+}
+
+/// Shown over a remote terminal while its ssh link is down: a pulsing pill at the top and a light veil.
+struct ReconnectOverlay: View {
+    @ObservedObject var item: SessionItem
+    @State private var pulse = false
+
+    var body: some View {
+        if item.state == .reconnecting {
+            ZStack(alignment: .top) {
+                Color.primary.opacity(0.05)
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Reconnecting to \(item.host ?? "host")").font(.system(size: 12, weight: .semibold))
+                    if item.reconnectAttempt > 1 {
+                        Text("Attempt \(item.reconnectAttempt)").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(Capsule().fill(.regularMaterial))
+                .overlay(Capsule().strokeBorder(Theme.needsInput.opacity(pulse ? 0.9 : 0.25), lineWidth: 1.5))
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                .padding(.top, 12)
+            }
+            .allowsHitTesting(false)
+            .transition(.opacity)
+            .onAppear { withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulse = true } }
+        }
     }
 }

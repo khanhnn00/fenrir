@@ -427,9 +427,11 @@ final class AppModel: ObservableObject {
             guard let item, item.state != .exited else { return }
             if attempt > 0 {
                 if item.state != .reconnecting { item.stateBeforeDrop = item.state }
+                item.reconnectAttempt = attempt
                 item.state = .reconnecting
                 item.lastMessage = "Connection lost, retrying"
             } else if item.state == .reconnecting {
+                item.reconnectAttempt = 0
                 item.state = item.stateBeforeDrop
                 item.lastMessage = nil
                 item.touch()

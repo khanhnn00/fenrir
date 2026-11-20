@@ -214,7 +214,13 @@ private struct StateIcon: View {
                 Circle().strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1.5).frame(width: 10, height: 10)
             } else {
             switch state {
-            case .working, .agentsRunning, .reconnecting:
+            case .reconnecting:
+                TimelineView(.animation) { ctx in
+                    let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
+                    Image(systemName: "wifi.exclamationmark").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(state.color).opacity(0.35 + 0.65 * abs(cos(t * .pi)))
+                }
+            case .working, .agentsRunning:
                 TimelineView(.animation) { ctx in
                     let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9
                     Circle().trim(from: 0, to: 0.72).stroke(tint ?? state.color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
