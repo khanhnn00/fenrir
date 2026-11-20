@@ -565,7 +565,7 @@ index dee7670..b03b212 100644
          // we do not want to steal hits, let the terminal view take them
          return nil
 diff --git a/Sources/SwiftTerm/Mac/MacTerminalView.swift b/Sources/SwiftTerm/Mac/MacTerminalView.swift
-index 68d74f0..d541595 100644
+index 68d74f0..a34f9c3 100644
 --- a/Sources/SwiftTerm/Mac/MacTerminalView.swift
 +++ b/Sources/SwiftTerm/Mac/MacTerminalView.swift
 @@ -306,7 +306,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
@@ -602,7 +602,19 @@ index 68d74f0..d541595 100644
              hasFocus = false
          }
          return response
-@@ -826,8 +826,13 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -516,8 +516,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+             }
+         } else if optionAsMetaKey && eventFlags.contains (.option) {
+             if let rawCharacter = event.charactersIgnoringModifiers {
+-                send (EscapeSequences.cmdEsc)
+-                send (txt: rawCharacter)
++                // One write: over ssh and tmux (escape-time 0) a lone ESC is read as the Escape key, so
++                // Option+Delete would arrive as Escape then Backspace instead of delete-word.
++                send (EscapeSequences.cmdEsc + Array (rawCharacter.utf8))
+             }
+             return
+         } else if eventFlags.contains (.control) {
+@@ -826,8 +827,13 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
          }
      }
      
@@ -617,7 +629,7 @@ index 68d74f0..d541595 100644
              sharedMouseEvent(with: event)
              return
          }
-@@ -861,18 +866,80 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -861,18 +867,80 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
          return cd.getPayload()
      }
      
@@ -705,7 +717,7 @@ index 68d74f0..d541595 100644
              return
          }
          
-@@ -887,7 +954,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -887,7 +955,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
      public override func mouseDragged(with event: NSEvent) {
          let mouseHit = calculateMouseHit(with: event)
          let hit = mouseHit.grid
@@ -714,7 +726,7 @@ index 68d74f0..d541595 100644
              if terminal.mouseMode.sendMotionEvent() {
                  let flags = encodeMouseEvent(with: event)
              
-@@ -895,11 +962,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -895,11 +963,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
              
                  return
              }
@@ -729,7 +741,7 @@ index 68d74f0..d541595 100644
          if selection.active {
              selection.dragExtend(row: hit.row, col: hit.col)
          } else {
-@@ -983,6 +1050,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -983,6 +1051,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
      
      public override func mouseMoved(with event: NSEvent) {
          let hit = calculateMouseHit(with: event)
@@ -737,7 +749,7 @@ index 68d74f0..d541595 100644
          if commandActive {
              if let payload = getPayload(for: event) as? String {
                  previewUrl (payload: payload)
-@@ -995,10 +1063,35 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -995,10 +1064,35 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
          }
      }
      
@@ -774,7 +786,7 @@ index 68d74f0..d541595 100644
          let velocity = calcScrollingVelocity(delta: Int (abs (event.deltaY)))
          if event.deltaY > 0 {
              scrollUp (lines: velocity)
-@@ -1140,6 +1233,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -1140,6 +1234,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
      public func iTermContent (source: Terminal, content: ArraySlice<UInt8>) {
          terminalDelegate?.iTermContent(source: self, content: content)
      }
