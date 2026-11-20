@@ -58,4 +58,6 @@ cat > "$APPDIR/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 codesign --force --sign - "$APPDIR"
+# Notifications and Dock clicks open the app macOS has registered for this bundle id; make it this build.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APPDIR" || true
 echo "bundled $APPDIR"
