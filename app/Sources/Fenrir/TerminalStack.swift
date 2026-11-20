@@ -5,10 +5,35 @@ import SwiftUI
 /// Pins each terminal to the bottom edge at a whole number of rows, so the sub-row remainder
 /// (up to one cell height) sits above the first row instead of as a band under the status line.
 final class TerminalHost: NSView {
+    /// Files dropped on the shown terminal (images from a browser are saved to a file first).
+    var onDrop: (([URL], TerminalView) -> Void)?
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         autoresizesSubviews = false
+        registerForDraggedTypes([.fileURL, .png, .tiff])
     }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { shownTerminal == nil ? [] : .copy }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let view = shownTerminal else { return false }
+        let pb = sender.draggingPasteboard
+        var urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        if urls.isEmpty, let image = NSImage(pasteboard: pb), let tiff = image.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            let dir = URL(fileURLWithPath: NSHomeDirectory() + "/.fenrir/drops")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent("drop-\(Int(Date().timeIntervalSince1970 * 1000)).png")
+            if (try? png.write(to: file)) != nil { urls = [file] }
+        }
+        guard !urls.isEmpty else { return false }
+        onDrop?(urls, view)
+        window?.makeFirstResponder(view)
+        return true
+    }
+
+    private var shownTerminal: TerminalView? { subviews.compactMap { $0 as? TerminalView }.first { !$0.isHidden } }
     required init?(coder: NSCoder) { fatalError() }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -43,7 +68,10 @@ struct TerminalStack: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
-        TerminalHost()
+        let host = TerminalHost()
+        let model = self.model
+        host.onDrop = { urls, view in model.drop(urls, into: view) }
+        return host
     }
 
     func updateNSView(_ container: NSView, context: Context) {

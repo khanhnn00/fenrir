@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+@preconcurrency import SwiftTerm
 
 enum PanelTab: String, CaseIterable { case files = "Files", context = "Context", ports = "Ports" }
 
@@ -438,6 +439,44 @@ final class AppModel: ObservableObject {
         sessions.append(item)
         if saved == nil { select(sessionID: item.id) }
         log("session \(item.id) started for project \(project.id)")
+    }
+
+    /// Pastes dropped files into the terminal as paths, the way Terminal does, so an agent such as
+    /// Claude Code attaches images. For a remote terminal the files are uploaded to /tmp/fenrir-drops first.
+    func drop(_ urls: [URL], into view: TerminalView) {
+        guard let s = sessions.first(where: { $0.term.view === view }) else { return }
+        guard let host = s.host else { return paste(urls.map(\.path), into: view) }
+        let core = self.core
+        Task {
+            let paths = await Task.detached { () -> [String] in
+                _ = try? core.sftpMkdir(host: host, dir: "/tmp", name: "fenrir-drops")
+                var out: [String] = []
+                for u in urls {
+                    guard let id = try? core.startTransfer(host: host, direction: .upload, src: u.path, dstDir: "/tmp/fenrir-drops", policy: .rename) else { continue }
+                    wait: while true {
+                        if let t = core.transfers().first(where: { $0.id == id }) {
+                            switch t.state {
+                            case .done: out.append(t.dst); break wait
+                            case .failed, .cancelled, .skipped: break wait
+                            default: break
+                            }
+                        }
+                        Thread.sleep(forTimeInterval: 0.1)
+                    }
+                }
+                return out
+            }.value
+            if paths.count < urls.count { errorMessage = "Could not upload \(urls.count - paths.count) of \(urls.count) dropped files to \(host)" }
+            paste(paths, into: view)
+        }
+    }
+
+    private func paste(_ paths: [String], into view: TerminalView) {
+        guard !paths.isEmpty else { return }
+        let safe = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/+@%:,=")
+        let text = paths.map { p in String(p.flatMap { safe.contains($0) ? [$0] : ["\\", $0] }) }.joined(separator: " ") + " "
+        let wrapped = view.getTerminal().bracketedPasteMode ? "\u{1b}[200~" + text + "\u{1b}[201~" : text
+        view.send(data: ArraySlice(Array(wrapped.utf8)))
     }
 
     /// Closes the session after a confirmation when Claude is still busy in it.
