@@ -1,5 +1,5 @@
 diff --git a/Sources/SwiftTerm/Apple/AppleTerminalView.swift b/Sources/SwiftTerm/Apple/AppleTerminalView.swift
-index b80fb13..6ee0652 100644
+index b80fb13..562d6d5 100644
 --- a/Sources/SwiftTerm/Apple/AppleTerminalView.swift
 +++ b/Sources/SwiftTerm/Apple/AppleTerminalView.swift
 @@ -88,6 +88,7 @@ extension TerminalView {
@@ -89,16 +89,24 @@ index b80fb13..6ee0652 100644
              
              // tell the terminal we want to refresh all the rows
              terminal.refresh (startRow: 0, endRow: terminal.rows)
-@@ -973,7 +1004,7 @@ extension TerminalView {
+@@ -973,12 +1004,15 @@ extension TerminalView {
      func feedPrepare()
      {
          search.invalidate()
 -        selection.active = false
++        linesTopBeforeFeed = terminal.buffer.linesTop
 +        // Keep the selection while data arrives (spinners and status lines redraw constantly).
          startDisplayUpdates()
      }
      
-@@ -1016,6 +1047,7 @@ extension TerminalView {
+     func feedFinish ()
+     {
++        let trimmed = terminal.buffer.linesTop - linesTopBeforeFeed
++        if trimmed > 0 && selection.active { selection.shiftRows(by: -trimmed) }
+         suspendDisplayUpdates ()
+         queuePendingDisplay()
+     }
+@@ -1016,6 +1050,7 @@ extension TerminalView {
      public func send(data: ArraySlice<UInt8>)
      {
          ensureCaretIsVisible ()
@@ -106,7 +114,7 @@ index b80fb13..6ee0652 100644
          terminalDelegate?.send (source: self, data: data)
      }
      
-@@ -1207,3 +1239,10 @@ extension TerminalView {
+@@ -1207,3 +1242,10 @@ extension TerminalView {
      
  }
  #endif
@@ -557,7 +565,7 @@ index dee7670..b03b212 100644
          // we do not want to steal hits, let the terminal view take them
          return nil
 diff --git a/Sources/SwiftTerm/Mac/MacTerminalView.swift b/Sources/SwiftTerm/Mac/MacTerminalView.swift
-index 68d74f0..1307cb0 100644
+index 68d74f0..d541595 100644
 --- a/Sources/SwiftTerm/Mac/MacTerminalView.swift
 +++ b/Sources/SwiftTerm/Mac/MacTerminalView.swift
 @@ -306,7 +306,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
@@ -569,7 +577,16 @@ index 68d74f0..1307cb0 100644
      }
      
      /// This vaiable controls whether mouse events are sent to the application running under the
-@@ -401,7 +401,6 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -327,6 +327,8 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+     }
+     
+     var userScrolling = false
++    /// `linesTop` before a feed; lines trimmed during the feed shift the selection back onto its text.
++    var linesTopBeforeFeed = 0
+ 
+     override open func viewWillDraw() {
+         
+@@ -401,7 +403,6 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
          let response = super.becomeFirstResponder()
          if response {
              hasFocus = true
@@ -577,7 +594,7 @@ index 68d74f0..1307cb0 100644
          }
          return response
      }
-@@ -409,7 +408,6 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -409,7 +410,6 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
      public override func resignFirstResponder() -> Bool {
          let response = super.resignFirstResponder()
          if response {
@@ -585,7 +602,7 @@ index 68d74f0..1307cb0 100644
              hasFocus = false
          }
          return response
-@@ -826,8 +824,13 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -826,8 +826,13 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
          }
      }
      
@@ -600,7 +617,7 @@ index 68d74f0..1307cb0 100644
              sharedMouseEvent(with: event)
              return
          }
-@@ -861,18 +864,77 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -861,18 +866,80 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
          return cd.getPayload()
      }
      
@@ -665,6 +682,9 @@ index 68d74f0..1307cb0 100644
 -    
 +
      public override func mouseUp(with event: NSEvent) {
++        defer {
++            if !selection.active && terminal.buffer.yDisp >= terminal.buffer.yBase { terminal.userScrolling = false }
++        }
          if event.modifierFlags.contains(.command){
 -            if let payload = getPayload(for: event) as? String {
 -                if let (url, params) = urlAndParamsFrom(payload: payload) {
@@ -685,7 +705,7 @@ index 68d74f0..1307cb0 100644
              return
          }
          
-@@ -887,7 +949,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -887,7 +954,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
      public override func mouseDragged(with event: NSEvent) {
          let mouseHit = calculateMouseHit(with: event)
          let hit = mouseHit.grid
@@ -694,7 +714,7 @@ index 68d74f0..1307cb0 100644
              if terminal.mouseMode.sendMotionEvent() {
                  let flags = encodeMouseEvent(with: event)
              
-@@ -895,9 +957,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -895,11 +962,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
              
                  return
              }
@@ -704,8 +724,12 @@ index 68d74f0..1307cb0 100644
 +            return
          }
                  
++        // Freeze the viewport while selecting, so arriving output does not drag the selection along.
++        terminal.userScrolling = true
          if selection.active {
-@@ -983,6 +1043,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+             selection.dragExtend(row: hit.row, col: hit.col)
+         } else {
+@@ -983,6 +1050,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
      
      public override func mouseMoved(with event: NSEvent) {
          let hit = calculateMouseHit(with: event)
@@ -713,7 +737,7 @@ index 68d74f0..1307cb0 100644
          if commandActive {
              if let payload = getPayload(for: event) as? String {
                  previewUrl (payload: payload)
-@@ -995,10 +1056,35 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -995,10 +1063,35 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
          }
      }
      
@@ -750,7 +774,7 @@ index 68d74f0..1307cb0 100644
          let velocity = calcScrollingVelocity(delta: Int (abs (event.deltaY)))
          if event.deltaY > 0 {
              scrollUp (lines: velocity)
-@@ -1140,6 +1226,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -1140,6 +1233,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
      public func iTermContent (source: Terminal, content: ArraySlice<UInt8>) {
          terminalDelegate?.iTermContent(source: self, content: content)
      }
@@ -762,6 +786,26 @@ index 68d74f0..1307cb0 100644
  }
  
  
+diff --git a/Sources/SwiftTerm/SelectionService.swift b/Sources/SwiftTerm/SelectionService.swift
+index a8c5b49..7d2f2cb 100644
+--- a/Sources/SwiftTerm/SelectionService.swift
++++ b/Sources/SwiftTerm/SelectionService.swift
+@@ -80,6 +80,15 @@ class SelectionService: CustomDebugStringConvertible {
+         }
+     }
+     
++    /// Moves the selection by `by` rows (the buffer dropped lines at the top); clears it once it scrolls off.
++    public func shiftRows(by delta: Int) {
++        let s = Position(col: start.col, row: start.row + delta)
++        let e = Position(col: end.col, row: end.row + delta)
++        if max(s.row, e.row) < 0 { active = false; return }
++        start = Position(col: s.row < 0 ? 0 : s.col, row: max(s.row, 0))
++        end = Position(col: e.row < 0 ? 0 : e.col, row: max(e.row, 0))
++    }
++
+     /// True if the selection spans more than one line
+     public var isMultiLine: Bool {
+         return start.row != end.row
 diff --git a/Sources/SwiftTerm/Terminal.swift b/Sources/SwiftTerm/Terminal.swift
 index a58968d..3a2be3d 100644
 --- a/Sources/SwiftTerm/Terminal.swift
