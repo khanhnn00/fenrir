@@ -41,6 +41,8 @@ final class SessionItem: ObservableObject, Identifiable {
     let host: String?
     let term: TerminalSession
     @Published var state: AgentState = .idle
+    /// Remote: current reconnect attempt while the ssh link is down, 0 once it is up.
+    @Published var reconnectAttempt = 0
     @Published var unread = 0
     @Published var lastActivity = Date()
     @Published var lastMessage: String?
