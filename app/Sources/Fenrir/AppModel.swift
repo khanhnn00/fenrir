@@ -410,34 +410,25 @@ final class AppModel: ObservableObject {
         if !remote, let text = saved?.scrollback, !text.isEmpty {
             term.view.feed(text: text.replacingOccurrences(of: "\n", with: "\r\n") + "\r\n\u{1b}[2m-- restored --\u{1b}[0m\r\n")
         }
+        if remote { term.tmuxName = saved?.tmux }
         do { try term.start() } catch { errorMessage = "\(error)"; return }
         let item = SessionItem(term: term, projectID: project.id, ordinal: ordinal, host: project.host)
         item.claudeSession = saved?.claudeSession
         item.claudeCwd = saved?.claudeCwd
         item.tmuxSession = saved?.tmux
         item.title = saved?.title
-        if let t = saved?.tmux {
-            try? core.writeSession(id: item.id, data: Data(SessionStore.attachCommand(tmux: t).utf8))
-        } else if let saved, saved.resumeClaude, let c = saved.claudeSession {
+        // Remote terminals come back inside their tmux, agent still running; local ones resume claude.
+        if !remote, let saved, saved.resumeClaude, let c = saved.claudeSession {
             try? core.writeSession(id: item.id, data: Data(SessionStore.resumeCommand(session: c, cwd: saved.claudeCwd).utf8))
         }
         term.activityHandler = { [weak item] in item?.touch() }
         term.linkHandler = { [weak item] attempt in
             guard let item, item.state != .exited else { return }
             if attempt > 0 {
-                if item.state != .reconnecting {
-                    item.stateBeforeDrop = item.state
-                    item.claudeOnScreenAtDrop = item.term.view.isAlternateScreen
-                }
+                if item.state != .reconnecting { item.stateBeforeDrop = item.state }
                 item.state = .reconnecting
                 item.lastMessage = "Connection lost, retrying"
             } else if item.state == .reconnecting {
-                // The new ssh is a fresh shell: go back into the user's tmux, or resume claude if it was on screen.
-                if let t = item.tmuxSession {
-                    try? self.core.writeSession(id: item.id, data: Data(SessionStore.attachCommand(tmux: t).utf8))
-                } else if item.claudeOnScreenAtDrop, let c = item.claudeSession {
-                    try? self.core.writeSession(id: item.id, data: Data(SessionStore.resumeCommand(session: c, cwd: item.claudeCwd).utf8))
-                }
                 item.state = item.stateBeforeDrop
                 item.lastMessage = nil
                 item.touch()
@@ -549,7 +540,11 @@ final class AppModel: ObservableObject {
             Task {
                 guard let list = try? await Task.detached(operation: { try core.remoteTmuxAttachments(host: host) }).value else { return }
                 // A terminal whose link is down is missing from the host's list; keep its tmux until it is back.
-                for s in sessions where s.host == host && s.state != .reconnecting { s.tmuxSession = list.first { $0.fenrirSession == s.id }?.name }
+                for s in sessions where s.host == host && s.state != .reconnecting {
+                    guard let name = list.first(where: { $0.fenrirSession == s.id })?.name else { continue }
+                    s.tmuxSession = name
+                    core.setSessionTmux(id: s.id, tmux: name)
+                }
             }
         }
     }
