@@ -72,8 +72,6 @@ final class SessionItem: ObservableObject, Identifiable {
     var tmuxSession: String?
     /// Set while a Stop waits to be confirmed; a newer event for the session replaces it.
     var settleToken: UUID?
-    /// Remote: claude's full-screen view was showing when the ssh link dropped.
-    var claudeOnScreenAtDrop = false
     var claudeCwd: String?
     private var resumeClaude = false
     private var scrollback = ""
@@ -114,6 +112,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate, OutputListener, @un
     var linkHandler: (@MainActor (Int) -> Void)?
     /// Set when the user closes the card, so the dying ssh is not reconnected.
     var closed = false
+    /// Remote: tmux session to attach at start (restored from the last run).
+    var tmuxName: String?
     private var attempt = 0
     private var lastPing = Date.distantPast
     /// SGR mouse reports sent to the app (wheel forwarding), for selftests.
@@ -142,7 +142,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate, OutputListener, @un
     func start() throws {
         let t = view.getTerminal()
         id = try core.newSession(projectId: projectID, ordinal: UInt32(ordinal), cols: UInt16(clamping: max(t.cols, 1)),
-                                 rows: UInt16(clamping: max(t.rows, 1)), listener: self)
+                                 rows: UInt16(clamping: max(t.rows, 1)), tmux: tmuxName, listener: self)
         // Restored sessions start before their view has its real size; push it once the window is laid out.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in syncSize() }
     }

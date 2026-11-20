@@ -46,6 +46,8 @@ uniffi::setup_scaffolding!();
 struct Entry {
     project_id: i64,
     ordinal: u32,
+    /// Remote: tmux session this terminal attaches on (re)connect; `None` = its own default name.
+    tmux: Option<String>,
     session: Session,
     listener: Arc<dyn OutputListener>,
 }
@@ -157,24 +159,30 @@ impl FenrirCore {
         ordinal: u32,
         cols: u16,
         rows: u16,
+        tmux: Option<String>,
         listener: Arc<dyn OutputListener>,
     ) -> Result<i64, FenrirError> {
         let project = self.project(project_id)?;
         let id = self.next_session.fetch_add(1, Ordering::SeqCst);
-        let session = self.spawn(&project, id, cols, rows, listener.clone())?;
-        self.sessions.lock().unwrap().insert(id, Entry { project_id, ordinal, session, listener });
+        let session = self.spawn(&project, id, ordinal, tmux.as_deref(), cols, rows, listener.clone())?;
+        self.sessions.lock().unwrap().insert(id, Entry { project_id, ordinal, tmux, session, listener });
         Ok(id)
     }
 
+    /// Records which tmux session a remote terminal is in now (polled from the host), so a reconnect attaches that one.
+    pub fn set_session_tmux(&self, id: i64, tmux: Option<String>) {
+        if let Some(e) = self.sessions.lock().unwrap().get_mut(&id) { e.tmux = tmux; }
+    }
+
     /// Starts the session's command again under the same id (after an ssh drop); for remote
-    /// projects this opens a fresh shell over ssh; a tmux the user started there is still running.
+    /// projects the new ssh attaches the terminal's tmux again, where the shell and agent kept running.
     pub fn reconnect_session(&self, id: i64, cols: u16, rows: u16) -> Result<(), FenrirError> {
-        let (project_id, listener) = match self.sessions.lock().unwrap().get(&id) {
-            Some(e) => (e.project_id, e.listener.clone()),
+        let (project_id, ordinal, tmux, listener) = match self.sessions.lock().unwrap().get(&id) {
+            Some(e) => (e.project_id, e.ordinal, e.tmux.clone(), e.listener.clone()),
             None => return Err(FenrirError::Session(format!("no session {id}"))),
         };
         let project = self.project(project_id)?;
-        let session = self.spawn(&project, id, cols, rows, listener)?;
+        let session = self.spawn(&project, id, ordinal, tmux.as_deref(), cols, rows, listener)?;
         if let Some(e) = self.sessions.lock().unwrap().get_mut(&id) {
             e.session = session;
         }
@@ -465,12 +473,14 @@ impl FenrirCore {
         &self,
         project: &Project,
         id: i64,
+        ordinal: u32,
+        tmux: Option<&str>,
         cols: u16,
         rows: u16,
         listener: Arc<dyn OutputListener>,
     ) -> Result<Session, FenrirError> {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let mut cmd = command::build_command(project, &shell, &self.ssh, id);
+        let mut cmd = command::build_command(project, &shell, &self.ssh, id, ordinal, tmux);
         cmd.env.push(("FENRIR_SESSION".into(), id.to_string()));
         cmd.env.push(("FENRIR_HOME".into(), self.data_dir.to_string_lossy().into_owned()));
         if let Some(host) = &project.host {

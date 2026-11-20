@@ -49,10 +49,6 @@ struct SessionStore {
     }
 
     /// Command typed into the restored shell to bring the Claude conversation back.
-    static func attachCommand(tmux: String) -> String {
-        "tmux attach -t '" + tmux.replacingOccurrences(of: "'", with: "'\\''") + "'\n"
-    }
-
     static func resumeCommand(session: String, cwd: String?) -> String {
         func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         let cd = cwd.map { "cd \(q($0)) && " } ?? ""
