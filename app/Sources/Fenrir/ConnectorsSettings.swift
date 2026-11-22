@@ -19,7 +19,9 @@ struct ConnectorsSection: View {
                         Text(c.endpoint).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
-                    if (ConnectorKeys.token(c.id) ?? "").isEmpty {
+                    if let p = c.problem {
+                        Label(p, systemImage: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(.red).lineLimit(2)
+                    } else if (ConnectorKeys.token(c.id) ?? "").isEmpty {
                         Label("no key", systemImage: "key.slash").font(.system(size: 11)).foregroundStyle(Theme.needsInput)
                     }
                     Button("Edit") { editing = ConnectorDraft(c) }
@@ -170,7 +172,7 @@ struct ConnectorEditor: View {
 
     private func save() {
         do {
-            let c = try core.saveConnector(connector: Connector(id: draft.id, label: draft.label, endpoint: draft.endpoint, mapping: draft.mapping))
+            let c = try core.saveConnector(connector: Connector(id: draft.id, label: draft.label, endpoint: draft.endpoint, mapping: draft.mapping, problem: nil))
             ConnectorKeys.setToken(draft.token, for: c.id)
             app.reloadConnectors()
             onDone()

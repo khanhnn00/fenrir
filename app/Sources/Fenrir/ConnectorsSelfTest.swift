@@ -35,11 +35,10 @@ enum ConnectorsSelfTest {
         SelfTest.log("\(items.count == 3 ? "PASS" : "FAIL") preview \(items.map { "\($0.scope)/\($0.title)" })")
 
         draft.mapping = m!
-        guard let saved = try? core.saveConnector(connector: Connector(id: "", label: draft.label, endpoint: draft.endpoint, mapping: draft.mapping)) else {
+        guard let saved = try? core.saveConnector(connector: Connector(id: "", label: draft.label, endpoint: draft.endpoint, mapping: draft.mapping, problem: nil)) else {
             SelfTest.log("FAIL save"); return
         }
         ConnectorKeys.setToken(key, for: saved.id)
-        defer { ConnectorKeys.setToken(nil, for: saved.id) }
         model.reloadConnectors()
         SelfTest.log("\(model.connectors.count == 1 ? "PASS" : "FAIL") saved id=\(saved.id)")
 
@@ -61,6 +60,11 @@ enum ConnectorsSelfTest {
         await SelfTest.pause(2)
         Screenshots.snapshot(dir + "/meetings-connector.png")
         _ = await capture(model, draft: ConnectorDraft(saved), name: dir + "/settings-connectors-saved.png", auto: false)
+        let home = env["FENRIR_HOME"] ?? ""
+        let leaked = ConnectorKeys.keychainRead(service: ConnectorKeys.service(saved.id)) != nil
+        let flag = UserDefaults.standard.object(forKey: LegacyMigration.doneKey(home: home)) != nil
+        let ran = LegacyMigration.run(core: core, home: home)
+        SelfTest.log("\(!leaked && !flag && !ran && UserDefaults.standard.object(forKey: LegacyMigration.doneKey(home: home)) == nil ? "PASS" : "FAIL") selftest left the real Keychain and UserDefaults untouched (keychain leak=\(leaked), flag set=\(flag), migration ran=\(ran))")
         SelfTest.log("done")
     }
 

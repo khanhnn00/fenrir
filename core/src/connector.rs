@@ -32,6 +32,8 @@ pub struct Connector {
     pub label: String,
     pub endpoint: String,
     pub mapping: Mapping,
+    /// Set when the stored mapping could not be read; the connector must be edited before it can fetch.
+    pub problem: Option<String>,
 }
 
 /// What detection found on a server.
@@ -373,7 +375,7 @@ mod tests {
     fn fetch_stores_prefixed_ids_and_is_idempotent() {
         let store = MeetingStore::open_memory().unwrap();
         let mut f = flat();
-        let c = Connector { id: "sess".into(), label: "Sessions".into(), endpoint: "https://x".into(), mapping: detect(&mut f).unwrap().mapping };
+        let c = Connector { id: "sess".into(), label: "Sessions".into(), endpoint: "https://x".into(), mapping: detect(&mut f).unwrap().mapping, problem: None };
         let r = fetch(&mut f, &c, &store).unwrap();
         assert_eq!((r.total, r.new_count), (2, 2));
         let r = fetch(&mut f, &c, &store).unwrap();

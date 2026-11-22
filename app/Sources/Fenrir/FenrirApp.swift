@@ -20,7 +20,7 @@ struct FenrirApp: App {
                 .frame(minWidth: 1040, minHeight: 600)
                 .preferredColorScheme((Appearance(rawValue: appearance) ?? .light).colorScheme)
                 .task {
-                    LegacyMigration.run(core: model.core)
+                    LegacyMigration.run(core: model.core, home: ProcessInfo.processInfo.environment["FENRIR_HOME"] ?? (NSHomeDirectory() + "/.fenrir"))
                     model.reloadConnectors()
                     Notifier.shared.setup()
                     QuitGuard.model = model
