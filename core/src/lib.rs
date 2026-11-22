@@ -1,10 +1,16 @@
 mod agent_tracker;
 mod coder;
 mod command;
+mod connector;
 mod error;
 mod events;
+mod extract;
 mod files;
 mod forward;
+mod legacy;
+mod mcp;
+mod meeting_store;
+mod meetings;
 mod ports;
 mod claude_title;
 mod registry;
@@ -24,6 +30,9 @@ pub use error::FenrirError;
 pub use events::{AgentInfo, EventKind, HookEvent, TmuxAttach};
 pub use files::FileEntry;
 pub use forward::{ForwardStatus, PortForward};
+pub use meeting_store::Meeting;
+pub use connector::{Connector, Detection, Mapping, PreviewItem};
+pub use meetings::FetchSummary;
 pub use ports::ListeningPort;
 pub use registry::{Machine, Project};
 pub use session::OutputListener;
@@ -31,6 +40,8 @@ pub use sftp::SftpEntry;
 pub use transfer::{ConflictPolicy, Direction, TransferItem, TransferState};
 
 use events::EventTail;
+use mcp::McpClient;
+use meeting_store::MeetingStore;
 use registry::Registry;
 use remote_events::RemoteTails;
 use session::Session;
@@ -57,6 +68,7 @@ struct Entry {
 pub struct FenrirCore {
     data_dir: PathBuf,
     registry: Mutex<Registry>,
+    meetings: Mutex<MeetingStore>,
     sessions: Mutex<HashMap<i64, Entry>>,
     next_session: AtomicI64,
     tail: Mutex<EventTail>,
@@ -78,6 +90,7 @@ impl FenrirCore {
         let ssh = Ssh::new(&dir);
         Ok(Arc::new(FenrirCore {
             registry: Mutex::new(Registry::open(&db)?),
+            meetings: Mutex::new(MeetingStore::open(&db)?),
             sessions: Mutex::new(HashMap::new()),
             next_session: AtomicI64::new(1),
             tail: Mutex::new(EventTail::new(&dir.join("events.ndjson"))),
@@ -230,6 +243,88 @@ impl FenrirCore {
     /// Files under `root` whose relative path fuzzy-matches `query`, best first, at most `cap`.
     pub fn find_files(&self, root: String, query: String, cap: u32) -> Vec<FileEntry> {
         files::find_files(&root, &query, cap as usize)
+    }
+
+    /// Connectors the user added.
+    pub fn list_connectors(&self) -> Result<Vec<Connector>, FenrirError> {
+        self.meetings.lock().unwrap().connectors()
+    }
+
+    /// Adds a connector (empty `id`) or updates one. Returns it as stored.
+    pub fn save_connector(&self, connector: Connector) -> Result<Connector, FenrirError> {
+        self.meetings.lock().unwrap().save_connector(&connector)
+    }
+
+    /// Removes a connector; the meetings it already delivered stay.
+    pub fn delete_connector(&self, id: String) -> Result<(), FenrirError> {
+        self.meetings.lock().unwrap().delete_connector(&id)
+    }
+
+    /// Connects to `endpoint` and works out how to read it: MCP resources when it has them, else a list tool and a content tool.
+    pub fn detect_connector(&self, endpoint: String, token: String) -> Result<Detection, FenrirError> {
+        connector::detect(&mut McpClient::connect(&endpoint, &token)?)
+    }
+
+    /// The first few items `mapping` would list on `endpoint`, to confirm it before saving.
+    pub fn preview_connector(&self, endpoint: String, token: String, label: String, mapping: Mapping) -> Result<Vec<PreviewItem>, FenrirError> {
+        connector::preview(&mut McpClient::connect(&endpoint, &token)?, &mapping, &label)
+    }
+
+    /// Adopts a source from an earlier version as a connector with the same id, so its meetings keep their source.
+    pub fn adopt_legacy_connector(&self, id: String, endpoint: String) -> Result<Connector, FenrirError> {
+        legacy::adopt(&self.meetings.lock().unwrap(), &id, &endpoint)
+    }
+
+    fn connector_of(&self, id: &str) -> Result<Connector, FenrirError> {
+        self.meetings
+            .lock()
+            .unwrap()
+            .connector(id)?
+            .ok_or_else(|| FenrirError::Invalid(format!("connector {id} was removed; add it again in Settings")))
+    }
+
+    pub fn fetch_meetings(&self, connector_id: String, token: String) -> Result<FetchSummary, FenrirError> {
+        let c = self.connector_of(&connector_id)?;
+        let mut client = McpClient::connect(&c.endpoint, &token)?;
+        connector::fetch(&mut client, &c, &self.meetings.lock().unwrap())
+    }
+
+    /// `None` lists unassigned meetings; `Some(id)` the ones assigned to that project.
+    pub fn list_meetings(&self, project_id: Option<i64>) -> Result<Vec<Meeting>, FenrirError> {
+        self.meetings.lock().unwrap().list(project_id)
+    }
+
+    /// Text of a meeting, from the cache or from its own connector (`token` must be that connector's).
+    pub fn meeting_minutes(&self, id: i64, token: String) -> Result<String, FenrirError> {
+        let source = {
+            let store = self.meetings.lock().unwrap();
+            if let Some(m) = store.cached_minutes(id)?.filter(|m| !m.is_empty()) {
+                return Ok(m);
+            }
+            store.get(id)?.ok_or_else(|| FenrirError::Invalid(format!("no meeting {id}")))?.source
+        };
+        let c = self.connector_of(&source)?;
+        let mut client = McpClient::connect(&c.endpoint, &token)?;
+        meetings::minutes(&self.meetings.lock().unwrap(), id, |raw| connector::content(&mut client, &c.mapping, raw))
+    }
+
+    /// Writes the meeting into `<repo>/.harness/meetings/` (over ssh for remote projects)
+    /// and records the assignment. Returns the written file path.
+    pub fn assign_meeting(&self, id: i64, project_id: i64, token: String) -> Result<String, FenrirError> {
+        let project = self.project(project_id)?;
+        let minutes = self.meeting_minutes(id, token)?;
+        let store = self.meetings.lock().unwrap();
+        let m = store.get(id)?.ok_or_else(|| FenrirError::Invalid(format!("no meeting {id}")))?;
+        let mut all = store.list(Some(project_id))?;
+        if !all.iter().any(|x| x.id == id) {
+            all.insert(0, m.clone());
+        }
+        let path = match &project.host {
+            Some(host) => meetings::write_files_remote(&self.ssh, host, &project.path, &m, &minutes, &all)?,
+            None => meetings::write_files(&project.path, &m, &minutes, &all)?,
+        };
+        store.assign(id, project_id, &path)?;
+        Ok(path)
     }
 
     /// Host aliases from `~/.ssh/config` (and plain `Include`d files); wildcard patterns are left out.
