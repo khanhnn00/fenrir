@@ -282,11 +282,11 @@ mod tests {
 
     fn flat() -> Fake {
         let mut f = Fake {
-            tools: vec![tool("xanima_list_sessions", &[], &[]), tool("xanima_summarize_session", &["session_id"], &["session_id"])],
+            tools: vec![tool("list_sessions", &[], &[]), tool("summarize_session", &["session_id"], &["session_id"])],
             ..Fake::default()
         };
-        f.results.insert("xanima_list_sessions".into(), json!({"sessions": [{"id": "s1", "title": "Weekly", "started_at": "2026-11-10T09:00:00Z"}, {"session_id": 7, "name": "Retro", "created_at": "2026-11-11"}, {"title": "no id"}]}));
-        f.results.insert("xanima_summarize_session".into(), json!({"summary": "S"}));
+        f.results.insert("list_sessions".into(), json!({"sessions": [{"id": "s1", "title": "Weekly", "started_at": "2026-11-10T09:00:00Z"}, {"session_id": 7, "name": "Retro", "created_at": "2026-11-11"}, {"title": "no id"}]}));
+        f.results.insert("summarize_session".into(), json!({"summary": "S"}));
         f
     }
 
@@ -304,8 +304,8 @@ mod tests {
     #[test]
     fn detects_flat_tools() {
         let m = detect(&mut flat()).unwrap().mapping;
-        assert_eq!((m.scope_tool.as_str(), m.list_tool.as_str(), m.limit_arg.as_str()), ("", "xanima_list_sessions", ""));
-        assert_eq!((m.content_tool.as_str(), m.content_arg.as_str()), ("xanima_summarize_session", "session_id"));
+        assert_eq!((m.scope_tool.as_str(), m.list_tool.as_str(), m.limit_arg.as_str()), ("", "list_sessions", ""));
+        assert_eq!((m.content_tool.as_str(), m.content_arg.as_str()), ("summarize_session", "session_id"));
     }
 
     #[test]

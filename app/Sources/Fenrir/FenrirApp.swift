@@ -20,6 +20,8 @@ struct FenrirApp: App {
                 .frame(minWidth: 1040, minHeight: 600)
                 .preferredColorScheme((Appearance(rawValue: appearance) ?? .light).colorScheme)
                 .task {
+                    LegacyMigration.run(core: model.core)
+                    model.reloadConnectors()
                     Notifier.shared.setup()
                     QuitGuard.model = model
                     model.startPolling()
