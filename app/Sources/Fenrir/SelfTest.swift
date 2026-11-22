@@ -55,6 +55,7 @@ enum SelfTest {
             case "fill": await fill(model)
             case "cursor": await CursorSelfTest.run(model)
             case "optdel": await optDel(model)
+            case "optarrow": await optArrow(model)
             case "scrollreal": await scrollReal(model)
             case "remote": await RemoteSelfTest.run(model)
             case "mouse": await MouseSelfTest.run(model)
@@ -345,6 +346,47 @@ enum SelfTest {
         Screenshots.compositedSnapshot(shots + "/optdel-claude-repeat-composited.png")
         Screenshots.compositedSnapshot(shots + "/optdel-claude-after-composited.png")
         type(model, cid, "\u{3}\u{3}")
+    }
+
+    /// Option+Left/Right: bytes sent and where the cursor lands, in a plain shell line and in the claude input.
+    private static func optArrow(_ model: AppModel) async {
+        func key(_ left: Bool, _ view: NSView) -> NSEvent? {
+            let ch = String(UnicodeScalar(UInt32(left ? NSLeftArrowFunctionKey : NSRightArrowFunctionKey))!)
+            return NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.option, .numericPad, .function], timestamp: 0, windowNumber: view.window?.windowNumber ?? 0,
+                                    context: nil, characters: ch, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: left ? 123 : 124)
+        }
+        let env = ProcessInfo.processInfo.environment
+        for claude in [false, true] {
+            let tag = claude ? "claude" : "shell"
+            model.add(name: "optarrow-\(tag)", path: claude ? (env["FENRIR_CLAUDE_DIR"] ?? tempDir("fenrir-optarrow-claude")) : tempDir("fenrir-optarrow"), host: nil)
+            let id = model.selectedSessionID!
+            let item = model.selectedSession!.term
+            let view = item.view
+            await pause(3)
+            if claude { type(model, id, "claude\n"); await pause(12) } else { type(model, id, "clear\n"); await pause(1) }
+            type(model, id, "alpha beta gamma")
+            await pause(2)
+            var sent = [UInt8]()
+            item.sendTap = { sent.append(contentsOf: $0) }
+            func cur() -> String { let t = view.getTerminal(); return "cursor=(\(t.buffer.x),\(t.buffer.y))" }
+            func press(_ left: Bool, _ what: String) async {
+                sent.removeAll()
+                if let ev = key(left, view) { view.keyDown(with: ev) }
+                await pause(1)
+                log("\(tag) \(what): bytes=\(sent.map { String(format: "%02x", $0) }.joined(separator: " ")) \(cur())")
+            }
+            log("\(tag) typed: \(cur())")
+            await press(true, "Option+Left 1")
+            await press(true, "Option+Left 2")
+            await press(false, "Option+Right 1")
+            await press(false, "Option+Right 2")
+            sent.removeAll()
+            if let del = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.option], timestamp: 0, windowNumber: view.window?.windowNumber ?? 0,
+                                          context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51) { view.keyDown(with: del) }
+            await pause(1)
+            log("\(tag) Option+Delete: bytes=\(sent.map { String(format: "%02x", $0) }.joined(separator: " ")) \(cur())")
+            type(model, id, "\u{3}\u{3}")
+        }
     }
 
     /// Restore check, part 1: two sessions in two projects, one with a real claude conversation. Waits to be killed.
