@@ -32,6 +32,7 @@ final class FilesModel: ObservableObject {
     private var watcher: FSWatcher?
     private var poll: Task<Void, Never>?
     private var listing = false
+    private var relist = false
     /// Remote listings per folder, so expanding and collapsing redraw at once instead of re-listing the whole tree.
     private var cache: [String: [FileEntry]] = [:]
 
@@ -116,7 +117,9 @@ final class FilesModel: ObservableObject {
     }
 
     private func reloadRemote(_ host: String) {
-        guard !listing else { return }
+        // A reload asked for while a listing runs (Refresh, a poll) would otherwise be dropped and the
+        // running one may have read the host before the change; list once more when it ends.
+        guard !listing else { relist = true; return }
         listing = true
         let (core, root, open) = (core, root, expanded)
         Task {
@@ -133,7 +136,7 @@ final class FilesModel: ObservableObject {
                     return .success(out)
                 } catch { return .failure(error) }
             }.value
-            guard root == self.root else { listing = false; reload(); return }
+            guard root == self.root else { listing = false; relist = false; reload(); return }
             switch result {
             case .success(let r):
                 cache[root] = r.filter { $0.depth == 0 }.map(\.entry)
@@ -144,6 +147,7 @@ final class FilesModel: ObservableObject {
             }
             loaded = true
             listing = false
+            if relist { relist = false; reloadRemote(host) }
         }
     }
 
