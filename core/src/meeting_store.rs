@@ -132,7 +132,14 @@ impl MeetingStore {
         let mut stmt = self.conn.prepare("SELECT id, label, endpoint, mapping FROM connectors ORDER BY label COLLATE NOCASE, id")?;
         let rows = stmt.query_map([], |r| {
             let m: String = r.get(3)?;
-            Ok(Connector { id: r.get(0)?, label: r.get(1)?, endpoint: r.get(2)?, mapping: serde_json::from_str::<Mapping>(&m).unwrap_or_default() })
+            let parsed = serde_json::from_str::<Mapping>(&m);
+            Ok(Connector {
+                id: r.get(0)?,
+                label: r.get(1)?,
+                endpoint: r.get(2)?,
+                problem: parsed.as_ref().err().map(|e| format!("stored mapping is unreadable: {e}")),
+                mapping: parsed.unwrap_or_default(),
+            })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
@@ -240,7 +247,7 @@ mod tests {
     #[test]
     fn saves_connectors_with_unique_ids() {
         let s = MeetingStore::open_memory().unwrap();
-        let c = Connector { id: String::new(), label: " Team Notes ".into(), endpoint: "https://x/mcp".into(), mapping: Mapping { mode: "resources".into(), ..Mapping::default() } };
+        let c = Connector { id: String::new(), label: " Team Notes ".into(), endpoint: "https://x/mcp".into(), mapping: Mapping { mode: "resources".into(), ..Mapping::default() }, problem: None };
         let a = s.save_connector(&c).unwrap();
         let b = s.save_connector(&c).unwrap();
         assert_eq!((a.id.as_str(), b.id.as_str()), ("team-notes", "team-notes-2"));
@@ -251,6 +258,15 @@ mod tests {
         s.delete_connector("team-notes").unwrap();
         assert!(s.connector("team-notes").unwrap().is_none());
         assert!(s.save_connector(&Connector { endpoint: " ".into(), ..c }).is_err());
+    }
+
+    #[test]
+    fn a_bad_stored_mapping_is_flagged_not_hidden() {
+        let s = MeetingStore::open_memory().unwrap();
+        s.conn.execute("INSERT INTO connectors (id, label, endpoint, mapping) VALUES ('x','X','https://x','{not json')", []).unwrap();
+        let c = s.connector("x").unwrap().unwrap();
+        assert!(c.problem.unwrap().contains("unreadable"));
+        assert_eq!(c.mapping, Mapping::default());
     }
 
     #[test]

@@ -27,7 +27,7 @@ pub fn adopt(store: &MeetingStore, id: &str, endpoint: &str) -> Result<Connector
         }),
         other => return Err(FenrirError::Invalid(format!("no earlier source named {other}"))),
     };
-    store.save_connector(&Connector { id: id.into(), label: label.into(), endpoint: endpoint.into(), mapping })
+    store.save_connector(&Connector { id: id.into(), label: label.into(), endpoint: endpoint.into(), mapping, problem: None })
 }
 
 #[cfg(test)]

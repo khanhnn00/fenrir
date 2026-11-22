@@ -276,11 +276,16 @@ impl FenrirCore {
     }
 
     fn connector_of(&self, id: &str) -> Result<Connector, FenrirError> {
-        self.meetings
+        let c = self
+            .meetings
             .lock()
             .unwrap()
             .connector(id)?
-            .ok_or_else(|| FenrirError::Invalid(format!("connector {id} was removed; add it again in Settings")))
+            .ok_or_else(|| FenrirError::Invalid(format!("connector {id} was removed; add it again in Settings")))?;
+        match &c.problem {
+            Some(p) => Err(FenrirError::Invalid(format!("connector {}: {p}", c.label))),
+            None => Ok(c),
+        }
     }
 
     pub fn fetch_meetings(&self, connector_id: String, token: String) -> Result<FetchSummary, FenrirError> {
