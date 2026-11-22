@@ -50,7 +50,9 @@ struct FenrirApp: App {
                 Button("Add Machine…") { if model.activeMachine != nil { model.newTab() }; model.showAddMachine = true }
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Save") { model.saveShownFile() }.keyboardShortcut("s").disabled(model.shownDoc?.dirty != true)
+                // Never disabled by state: the menu is not rebuilt when a FileDoc changes, so an enabled flag goes stale.
+                Button("Save") { model.saveShownFile() }.keyboardShortcut("s")
+                Button("Save (Ctrl+S)") { model.saveShownFile() }.keyboardShortcut("s", modifiers: .control)
             }
             CommandGroup(replacing: .printItem) {
                 Button("Find Files") { model.focusFind() }.keyboardShortcut("p").disabled(model.activeProject == nil)

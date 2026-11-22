@@ -49,6 +49,7 @@ enum SelfTest {
             case "connectors": await ConnectorsSelfTest.run(model)
             case "focus": await FocusSelfTest.run(model)
             case "panel": await PanelSelfTest.run(model)
+            case "t031": await SaveShortcutSelfTest.run(model)
             case "t029": await ForwardSelfTest.run(model)
             case "dragout": await DragOutSelfTest.run(model)
             case "sftp": await SftpSelfTest.run(model)
