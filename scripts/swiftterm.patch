@@ -602,7 +602,7 @@ index 68d74f0..a34f9c3 100644
              hasFocus = false
          }
          return response
-@@ -516,8 +516,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -516,8 +516,17 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
              }
          } else if optionAsMetaKey && eventFlags.contains (.option) {
              if let rawCharacter = event.charactersIgnoringModifiers {
@@ -610,7 +610,15 @@ index 68d74f0..a34f9c3 100644
 -                send (txt: rawCharacter)
 +                // One write: over ssh and tmux (escape-time 0) a lone ESC is read as the Escape key, so
 +                // Option+Delete would arrive as Escape then Backspace instead of delete-word.
-+                send (EscapeSequences.cmdEsc + Array (rawCharacter.utf8))
++                // Arrows arrive as private-use characters (U+F702/U+F703), not text: send ESC b / ESC f like Terminal.app.
++                let key = rawCharacter.unicodeScalars.first.map { Int ($0.value) }
++                if key == NSLeftArrowFunctionKey {
++                    send (EscapeSequences.cmdEsc + [0x62])
++                } else if key == NSRightArrowFunctionKey {
++                    send (EscapeSequences.cmdEsc + [0x66])
++                } else {
++                    send (EscapeSequences.cmdEsc + Array (rawCharacter.utf8))
++                }
              }
              return
          } else if eventFlags.contains (.control) {
