@@ -9,7 +9,7 @@ struct FileRow: Identifiable {
     var id: String { entry.path }
 }
 
-/// Lazily expanded file tree for one project root. Local roots refresh on FSEvents; remote roots
+/// Lazily expanded file tree for one project root. Local roots refresh on FSEvents and a 5 s poll; remote roots
 /// are listed over ssh (one reused connection) and polled.
 @MainActor
 final class FilesModel: ObservableObject {
@@ -22,8 +22,13 @@ final class FilesModel: ObservableObject {
     private var key: String { (host ?? "") + ":" + root }
     private var expanded: Set<String> = [] { didSet { Self.openFolders[key] = expanded } }
     private let core: FenrirCore
-    private let root: String
+    /// Folder the tree shows: the session's workdir until the user browses elsewhere.
+    @Published private(set) var root: String
+    /// The session's own workdir, the one Back returns to.
+    let home: String
     private let host: String?
+    /// The model on screen, for selftests.
+    static weak var latest: FilesModel?
     private var watcher: FSWatcher?
     private var poll: Task<Void, Never>?
     private var listing = false
@@ -33,25 +38,67 @@ final class FilesModel: ObservableObject {
     init(core: FenrirCore, root: String, host: String?) {
         self.core = core
         self.root = root
+        self.home = root
         self.host = host
+        Self.latest = self
         expanded = Self.openFolders[(host ?? "") + ":" + root] ?? []
         reload()
-        if host == nil {
-            watcher = FSWatcher(path: root) { [weak self] in self?.reload() }
-        } else {
-            poll = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)
-                    self?.reload()
-                }
+        if host == nil { watchRoot() }
+        poll = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                self?.reload()
             }
         }
     }
 
     deinit { poll?.cancel() }
 
+    private func watchRoot() {
+        watcher = FSWatcher(path: root) { [weak self] in self?.reload() }
+    }
+
+    var browsing: Bool { root != home }
+
+    /// Shows `path` (this Mac or the host) as the tree root; a path that is not a folder is refused and the tree stays.
+    func browse(to input: String) async {
+        var p = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !p.isEmpty else { return }
+        let (core, host) = (core, host)
+        if p == "~" || p.hasPrefix("~/") {
+            let h = host == nil ? NSHomeDirectory() : ((try? await Task.detached { try core.remoteHome(host: host!) }.value) ?? "")
+            p = h + String(p.dropFirst())
+        } else if !p.hasPrefix("/") {
+            p = (root as NSString).appendingPathComponent(p)
+        }
+        p = (p as NSString).standardizingPath
+        if p == root { return }
+        if host == nil {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue else {
+                failure = "\(p) is not a folder"; return
+            }
+        } else {
+            let ok = await Task.detached { (try? core.listRemoteDir(host: host!, dir: p)) != nil }.value
+            guard ok else { failure = "Cannot open \(p) on \(host!)"; return }
+        }
+        failure = nil
+        root = p
+        searchScope = nil
+        cache = [:]
+        expanded = Self.openFolders[key] ?? []
+        rows = []
+        loaded = false
+        if host == nil { watchRoot() }
+        reload()
+    }
+
+    func goHome() { Task { await browse(to: home) } }
+    func goUp() { Task { await browse(to: (root as NSString).deletingLastPathComponent) } }
+
     func isOpen(_ e: FileEntry) -> Bool { expanded.contains(e.path) }
     var rootPath: String { root }
+    var rowNames: [String] { rows.map(\.entry.name) }
     func report(_ error: Error) { failure = error.localizedDescription }
 
     func reload() {
@@ -65,7 +112,7 @@ final class FilesModel: ObservableObject {
             }
         }
         walk(root, 0)
-        rows = out
+        if out.map(\.id) != rows.map(\.id) { rows = out }
     }
 
     private func reloadRemote(_ host: String) {
@@ -86,6 +133,7 @@ final class FilesModel: ObservableObject {
                     return .success(out)
                 } catch { return .failure(error) }
             }.value
+            guard root == self.root else { listing = false; reload(); return }
             switch result {
             case .success(let r):
                 cache[root] = r.filter { $0.depth == 0 }.map(\.entry)
@@ -288,6 +336,8 @@ struct FilesTab: View {
     @State private var hit = 0
     @State private var refreshing = false
     @FocusState private var findFocused: Bool
+    @FocusState private var pathFocused: Bool
+    @State private var pathText = ""
 
     private let project: Project
 
@@ -310,6 +360,11 @@ struct FilesTab: View {
     var body: some View {
         VStack(spacing: 0) {
             findBar
+            pathBar
+            if let f = model.failure, !model.rows.isEmpty {
+                Text(f).font(.system(size: 11)).foregroundStyle(.red).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.m).padding(.bottom, Space.s)
+            }
             Divider()
             if finding { resultList } else { tree }
         }
@@ -340,6 +395,37 @@ struct FilesTab: View {
                 .rotationEffect(.degrees(refreshing ? 360 : 0)).animation(refreshing ? .linear(duration: 0.6) : nil, value: refreshing)
         }
         .padding(.horizontal, Space.m - 2).padding(.vertical, Space.s)
+    }
+
+    /// Where the tree is rooted: type or browse to another folder, go up, or return to the session's workdir.
+    private var pathBar: some View {
+        HStack(spacing: Space.s - 2) {
+            if model.browsing {
+                BarButton(icon: "arrow.uturn.backward", help: "Back to \((model.home as NSString).lastPathComponent)") { model.goHome() }
+            }
+            BarButton(icon: "arrow.up", help: "Parent folder") { model.goUp() }
+            TextField("Folder path", text: $pathText)
+                .textFieldStyle(.plain).font(.system(size: 11, design: .monospaced)).lineLimit(1)
+                .focused($pathFocused)
+                .onSubmit { let p = pathText; Task { await model.browse(to: p); pathText = model.root } }
+                .onKeyPress(.escape) { pathText = model.root; pathFocused = false; return .handled }
+            if !remote {
+                BarButton(icon: "folder", help: "Choose a folder…") { chooseFolder() }
+            }
+        }
+        .padding(.horizontal, Space.m - 2).padding(.bottom, Space.s)
+        .onAppear { pathText = model.root }
+        .onChange(of: model.root) { pathText = $0 }
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.directoryURL = URL(fileURLWithPath: model.root)
+        panel.prompt = "Show"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await model.browse(to: url.path) }
     }
 
     private func refresh() {

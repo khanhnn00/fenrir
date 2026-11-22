@@ -44,6 +44,7 @@ enum SelfTest {
             case "t027": await FileViewerSelfTest.run(model)
             case "t028": await QuitSelfTest.run(model)
             case "org": await OrgSelfTest.run(model)
+            case "files": await FilesSelfTest.run(model)
             case "layout": await LayoutSelfTest.run(model)
             case "connectors": await ConnectorsSelfTest.run(model)
             case "focus": await FocusSelfTest.run(model)
