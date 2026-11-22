@@ -2,47 +2,6 @@ import AppKit
 import Quartz
 import SwiftUI
 
-/// Colours and regex passes for the editor; one generic pass set covers the usual languages.
-enum Syntax {
-    static let font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-    static let base = NSColor(white: 0.1, alpha: 1)
-    static let keyword = NSColor(red: 0.62, green: 0.12, blue: 0.62, alpha: 1)
-    static let string = NSColor(red: 0.74, green: 0.2, blue: 0.1, alpha: 1)
-    static let number = NSColor(red: 0.1, green: 0.38, blue: 0.75, alpha: 1)
-    static let comment = NSColor(white: 0.5, alpha: 1)
-    static let highlightLimit = 400_000
-
-    private static let keywords = try! NSRegularExpression(pattern: "\\b(" + [
-        "func", "fn", "def", "class", "struct", "enum", "impl", "trait", "protocol", "extension", "interface", "type", "let", "var", "const", "static",
-        "if", "else", "elif", "guard", "switch", "case", "default", "for", "while", "loop", "in", "do", "try", "catch", "throw", "throws", "return",
-        "break", "continue", "import", "from", "use", "mod", "pub", "private", "public", "internal", "async", "await", "self", "super", "this",
-        "true", "false", "nil", "null", "None", "True", "False", "match", "where", "as", "is", "new", "package", "export", "function", "fi", "then", "esac"
-    ].joined(separator: "|") + ")\\b")
-    private static let numbers = try! NSRegularExpression(pattern: "\\b(0x[0-9a-fA-F]+|\\d+(\\.\\d+)?)\\b")
-    private static let strings = try! NSRegularExpression(pattern: "\"(\\\\.|[^\"\\\\\\n])*\"|'(\\\\.|[^'\\\\\\n])*'")
-    private static let slashComments = try! NSRegularExpression(pattern: "//[^\\n]*|/\\*[\\s\\S]*?\\*/")
-    private static let hashComments = try! NSRegularExpression(pattern: "(?m)(^|\\s)#[^\\n]*")
-    private static let dashComments = try! NSRegularExpression(pattern: "--[^\\n]*")
-
-    static func apply(to storage: NSTextStorage, ext: String) {
-        let all = NSRange(location: 0, length: storage.length)
-        storage.beginEditing()
-        storage.setAttributes([.font: font, .foregroundColor: base], range: all)
-        if storage.length <= highlightLimit {
-            let hash = ["py", "sh", "zsh", "bash", "yml", "yaml", "toml", "rb", "tf", "conf", "ini", "env", "gitignore", "md"].contains(ext)
-            let dash = ["sql", "lua", "hs"].contains(ext)
-            let s = storage.string
-            func paint(_ re: NSRegularExpression, _ color: NSColor) {
-                re.enumerateMatches(in: s, range: all) { m, _, _ in if let r = m?.range { storage.addAttribute(.foregroundColor, value: color, range: r) } }
-            }
-            if ext != "md" && ext != "txt" { paint(numbers, number); paint(keywords, keyword) }
-            paint(strings, string)
-            if hash { paint(hashComments, comment) } else if dash { paint(dashComments, comment) } else if ext != "md" && ext != "txt" { paint(slashComments, comment) }
-        }
-        storage.endEditing()
-    }
-}
-
 /// NSTextView in a scroll view that keeps `doc.text` in sync and highlights after edits.
 struct CodeEditor: NSViewRepresentable {
     @ObservedObject var doc: FileDoc
@@ -66,8 +25,22 @@ struct CodeEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(doc) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let sv = NSTextView.scrollableTextView()
-        let tv = sv.documentView as! NSTextView
+        let sv = NSScrollView()
+        sv.hasVerticalScroller = true
+        sv.drawsBackground = true
+        sv.backgroundColor = .white
+        let tv = EditorTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
+        tv.minSize = NSSize(width: 0, height: 0)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        sv.documentView = tv
+        sv.hasVerticalRuler = true
+        sv.rulersVisible = true
+        sv.verticalRulerView = LineNumberRuler(scrollView: sv, textView: tv)
         tv.delegate = context.coordinator
         tv.isRichText = false
         tv.allowsUndo = true

@@ -54,6 +54,19 @@ enum FileViewerSelfTest {
         let onDisk = (try? String(contentsOfFile: file, encoding: .utf8)) ?? ""
         check("Save writes the file", onDisk == original + "// edited\n" && doc?.dirty == false, "bytes=\(onDisk.utf8.count)")
 
+        let tex = root + "/cv.tex"
+        let long = String(repeating: "Built and shipped 12 services in Rust, see https://example.com/work for the full list. ", count: 3)
+        let texSrc = "% curriculum vitae\n\\section{Experience}\n\\begin{itemize}\n    \\item \\href{https://example.com}{Acme} for 3 years: \\textbf{\(long)}\n    \\item Led a team of 5 in 2021 and from there on\n\\end{itemize}\n"
+        try? texSrc.write(toFile: tex, atomically: true, encoding: .utf8)
+        model.openFile(path: tex, host: nil)
+        await SelfTest.pause(1)
+        let texView = textView(in: NSApp.windows.first { $0.isVisible }?.contentView)
+        let caret = (texSrc as NSString).range(of: "Led a team").location
+        texView?.setSelectedRange(NSRange(location: caret, length: 0))
+        await SelfTest.pause(0.6)
+        check("tex opens as an editable tab", model.shownDoc?.name == "cv.tex" && model.shownDoc?.kind == .text)
+        shot(dir, "t027-tex")
+
         for (label, key) in [("pdf", "FENRIR_T027_PDF"), ("xlsx", "FENRIR_T027_XLSX")] {
             guard let p = env[key] else { check("\(label) path given", false, key); continue }
             model.openFile(path: p, host: nil)
@@ -61,7 +74,7 @@ enum FileViewerSelfTest {
             check("\(label) opens as a Quick Look tab", model.shownDoc?.kind == .preview && model.shownDoc?.path == p)
             shot(dir, "t027-\(label)")
         }
-        check("three file tabs", model.activeFiles.count == 3, "\(model.activeFiles.map(\.name))")
+        check("four file tabs", model.activeFiles.count == 4, "\(model.activeFiles.map(\.name))")
         model.showTerminal()
         await SelfTest.pause(1)
         check("Terminal chip returns to the shell", model.shownDoc == nil)
