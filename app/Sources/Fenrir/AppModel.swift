@@ -23,6 +23,7 @@ struct TabState: Identifiable {
     var machineID: Int64?
     var selectedSessionID: Int64?
     var focusedProjectID: Int64?
+    var showMeetings = false
     var showSftp = false
     var panelTab = PanelTab.files
     /// Files opened in this tab, in order, and the one shown instead of the terminal (nil = terminal).
@@ -69,6 +70,8 @@ final class AppModel: ObservableObject {
     @Published var findFocusToken = 0
     @Published var findQuery = ""
     @Published var errorMessage: String?
+    @Published var unassignedMeetings = 0
+    @Published private(set) var connectors: [Connector] = []
     private var poller: Timer?
     private var saver: Timer?
     private let store: SessionStore
@@ -87,6 +90,8 @@ final class AppModel: ObservableObject {
             fatalError("Cannot open Fenrir data dir \(dir): \(error)")
         }
         sftp = SftpModel(core: core)
+        unassignedMeetings = (try? core.listMeetings(projectId: nil).count) ?? 0
+        connectors = (try? core.listConnectors()) ?? []
         Notifier.shared.onSelect = { [weak self] id in self?.select(sessionID: id) }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.markSelectedSeen() }
@@ -124,10 +129,14 @@ final class AppModel: ObservableObject {
         get { activeTab.focusedProjectID }
         set { tabs[activeIndex].focusedProjectID = newValue }
     }
+    var showMeetings: Bool {
+        get { activeTab.showMeetings }
+        set { tabs[activeIndex].showMeetings = newValue; if newValue { tabs[activeIndex].showSftp = false } }
+    }
     /// The tab shows the file transfer view (this Mac | a host) in place of the terminal.
     var showSftp: Bool {
         get { activeTab.showSftp }
-        set { tabs[activeIndex].showSftp = newValue }
+        set { tabs[activeIndex].showSftp = newValue; if newValue { tabs[activeIndex].showMeetings = false } }
     }
     var panelTab: PanelTab {
         get { activeTab.panelTab }
@@ -191,6 +200,7 @@ final class AppModel: ObservableObject {
         tabs[i].machineID = machine.id
         tabs[i].selectedSessionID = nil
         tabs[i].focusedProjectID = nil
+        tabs[i].showMeetings = false
         tabs[i].showSftp = false
         if machine.host != nil { probe(machine) }
     }
@@ -396,6 +406,7 @@ final class AppModel: ObservableObject {
             let i = tabIndex(for: m)
             activeTabID = tabs[i].id
         }
+        showMeetings = false
         showSftp = false
         focusedProjectID = project.id
         let recent = sessions(of: project).max { ($0.lastViewed ?? .distantPast) < ($1.lastViewed ?? .distantPast) }
@@ -526,6 +537,7 @@ final class AppModel: ObservableObject {
         // A hidden terminal may have missed its resize; resend the size once it is on screen.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { s.term.syncSize() }
         tabs[i].shownFile = nil
+        tabs[i].showMeetings = false
         tabs[i].showSftp = false
         tabs[i].selectedSessionID = sessionID
         tabs[i].focusedProjectID = s.projectID
@@ -669,12 +681,21 @@ final class AppModel: ObservableObject {
         }
         guard u.notice != nil else { return }
         s.touch()
-        let viewing = s.id == selectedSessionID && !showSftp && NSApp.isActive
+        let viewing = s.id == selectedSessionID && !showMeetings && !showSftp && NSApp.isActive
         guard !viewing else { return }
         s.unread += 1
         NSApp.dockTile.badgeLabel = "\(totalUnread)"
         let name = projects.first { $0.id == s.projectID }?.name ?? "Project"
         Notifier.shared.post(title: name, body: s.lastMessage ?? "", sessionID: s.id)
+    }
+
+    // MARK: meetings
+    func reloadConnectors() {
+        connectors = (try? core.listConnectors()) ?? []
+    }
+
+    func refreshMeetingCount() {
+        unassignedMeetings = (try? core.listMeetings(projectId: nil).count) ?? 0
     }
 
     func log(_ s: String) { FileHandle.standardError.write(Data("fenrir: \(s)\n".utf8)) }

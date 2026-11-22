@@ -81,6 +81,7 @@ impl MeetingStore {
             .prepare("SELECT 1 FROM pragma_table_info('meetings') WHERE name = 'source'")?
             .exists([])?;
         if !has_source {
+            // Databases from before connectors held a single built-in source.
             conn.execute("ALTER TABLE meetings ADD COLUMN source TEXT NOT NULL DEFAULT 'novis'", [])?;
         }
         Ok(MeetingStore { conn })

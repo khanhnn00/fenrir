@@ -14,6 +14,7 @@ struct SettingsView: View {
                 }.pickerStyle(.segmented)
                     .onChange(of: appearance) { _ in onTheme() }
             }
+            ConnectorsSection(core: core)
             Section("Agent notifications") {
                 HookStatus()
             }
@@ -26,6 +27,7 @@ struct SettingsView: View {
 
 }
 
+/// One row per remote machine: check the hooks, and install them on request.
 private struct RemoteHooks: View {
     @EnvironmentObject var app: AppModel
     @State private var status: [String: String] = [:]
