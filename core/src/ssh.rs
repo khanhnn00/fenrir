@@ -198,18 +198,18 @@ pub fn list_cmd(dir: &str) -> String {
     )
 }
 
-/// Turns [`list_cmd`] output into entries: git-ignored names dropped, folders first, names case-insensitive.
+/// Turns [`list_cmd`] output into entries: git-ignored names flagged, folders first, names case-insensitive.
 pub fn parse_listing(dir: &str, out: &str) -> Vec<FileEntry> {
     let (names, ignored) = out.split_once(IGNORED_MARK).unwrap_or((out, ""));
     let ignored: std::collections::HashSet<&str> = ignored.lines().filter(|l| !l.is_empty()).collect();
     let base = dir.trim_end_matches('/');
     let mut v: Vec<FileEntry> = names
         .lines()
-        .filter(|l| !l.is_empty() && !ignored.contains(l))
+        .filter(|l| !l.is_empty())
         .map(|l| {
             let is_dir = l.ends_with('/');
             let name = l.trim_end_matches('/').to_string();
-            FileEntry { path: format!("{base}/{name}"), name, is_dir }
+            FileEntry { path: format!("{base}/{name}"), name, is_dir, ignored: ignored.contains(l) }
         })
         .collect();
     v.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
@@ -333,13 +333,16 @@ mod tests {
     }
 
     #[test]
-    fn listing_hides_ignored_and_sorts() {
+    fn listing_flags_ignored_and_sorts() {
         let out = "b.md\nsrc/\n.env\nA.md\ntarget/\nnode_modules/\n---fenrir-ignored---\ntarget/\nnode_modules/\n.env\n";
         let v = parse_listing("/srv/app/", out);
-        let names: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["src", "A.md", "b.md"]);
-        assert_eq!(v[0].path, "/srv/app/src");
-        assert!(v[0].is_dir && !v[1].is_dir);
+        let got: Vec<_> = v.iter().map(|e| (e.name.as_str(), e.ignored)).collect();
+        assert_eq!(
+            got,
+            [("node_modules", true), ("src", false), ("target", true), (".env", true), ("A.md", false), ("b.md", false)]
+        );
+        assert_eq!(v[1].path, "/srv/app/src");
+        assert!(v[0].is_dir && !v[3].is_dir);
         assert_eq!(parse_listing("/x", "a\nb/\n").len(), 2);
     }
 
@@ -382,8 +385,10 @@ mod tests {
         std::fs::write(p.join("B.md"), "").unwrap();
         assert!(Command::new("git").args(["init", "-q"]).current_dir(&p).status().unwrap().success());
         let dir = p.to_str().unwrap();
-        let names: Vec<_> = parse_listing(dir, &sh(&list_cmd(dir), None)).into_iter().map(|e| e.name).collect();
-        assert_eq!(names, ["src", ".gitignore", "B.md"]);
+        let got: Vec<_> =
+            parse_listing(dir, &sh(&list_cmd(dir), None)).into_iter().map(|e| (e.name, e.ignored)).collect();
+        let got: Vec<_> = got.iter().map(|(n, i)| (n.as_str(), *i)).collect();
+        assert_eq!(got, [("src", false), ("target", true), (".gitignore", false), ("a.log", true), ("B.md", false)]);
 
         let file = format!("{dir}/.harness/notes/x.md");
         sh(&write_cmd(&file), Some("# hi\n"));
