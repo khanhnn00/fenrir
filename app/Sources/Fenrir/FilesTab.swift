@@ -6,6 +6,8 @@ private let findResultCap: UInt32 = 200
 struct FileRow: Identifiable {
     let entry: FileEntry
     let depth: Int
+    /// Git-ignored itself or inside an ignored folder.
+    var ignored = false
     var id: String { entry.path }
 }
 
@@ -106,13 +108,13 @@ final class FilesModel: ObservableObject {
         if let host { return reloadRemote(host) }
         loaded = true
         var out: [FileRow] = []
-        func walk(_ dir: String, _ depth: Int) {
+        func walk(_ dir: String, _ depth: Int, _ dim: Bool) {
             for e in core.listDir(dir: dir) {
-                out.append(FileRow(entry: e, depth: depth))
-                if e.isDir && expanded.contains(e.path) { walk(e.path, depth + 1) }
+                out.append(FileRow(entry: e, depth: depth, ignored: dim || e.ignored))
+                if e.isDir && expanded.contains(e.path) { walk(e.path, depth + 1, dim || e.ignored) }
             }
         }
-        walk(root, 0)
+        walk(root, 0, false)
         if out.map(\.id) != rows.map(\.id) { rows = out }
     }
 
@@ -126,13 +128,13 @@ final class FilesModel: ObservableObject {
             let result = await Task.detached { () -> Result<[FileRow], Error> in
                 do {
                     var out: [FileRow] = []
-                    func walk(_ dir: String, _ depth: Int) throws {
+                    func walk(_ dir: String, _ depth: Int, _ dim: Bool) throws {
                         for e in try core.listRemoteDir(host: host, dir: dir) {
-                            out.append(FileRow(entry: e, depth: depth))
-                            if e.isDir && open.contains(e.path) { try walk(e.path, depth + 1) }
+                            out.append(FileRow(entry: e, depth: depth, ignored: dim || e.ignored))
+                            if e.isDir && open.contains(e.path) { try walk(e.path, depth + 1, dim || e.ignored) }
                         }
                     }
-                    try walk(root, 0)
+                    try walk(root, 0, false)
                     return .success(out)
                 } catch { return .failure(error) }
             }.value
@@ -322,13 +324,13 @@ final class FilesModel: ObservableObject {
 
     private func rowsFromCache() -> [FileRow] {
         var out: [FileRow] = []
-        func walk(_ dir: String, _ depth: Int) {
+        func walk(_ dir: String, _ depth: Int, _ dim: Bool) {
             for e in cache[dir] ?? [] {
-                out.append(FileRow(entry: e, depth: depth))
-                if e.isDir && expanded.contains(e.path) { walk(e.path, depth + 1) }
+                out.append(FileRow(entry: e, depth: depth, ignored: dim || e.ignored))
+                if e.isDir && expanded.contains(e.path) { walk(e.path, depth + 1, dim || e.ignored) }
             }
         }
-        walk(root, 0)
+        walk(root, 0, false)
         return out
     }
 }
@@ -556,7 +558,7 @@ struct FilesTab: View {
         } else if model.rows.isEmpty, let f = model.failure {
             EmptyState(icon: "wifi.exclamationmark", title: "Cannot list files", detail: f)
         } else if model.rows.isEmpty {
-            EmptyState(icon: "folder", title: "Empty folder", detail: "Nothing to show here. Ignored files are hidden.")
+            EmptyState(icon: "folder", title: "Empty folder", detail: "Nothing to show here.")
                 .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle()).contextMenu { rootMenu }
         } else {
             ScrollView {
@@ -652,6 +654,7 @@ private struct FileRowView: View {
             Text(row.entry.name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
         }
+        .opacity(row.ignored ? 0.5 : 1)
         .padding(.leading, 8 + CGFloat(row.depth) * 14).padding(.trailing, 8).padding(.vertical, 3.5)
         .background(RoundedRectangle(cornerRadius: 5)
             .fill(selected ? Color.accentColor.opacity(0.16) : hover ? Color.primary.opacity(0.06) : .clear).padding(.horizontal, 4))

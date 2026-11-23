@@ -5,12 +5,14 @@ pub struct FileEntry {
     pub name: String,
     pub path: String,
     pub is_dir: bool,
+    /// Git-ignored (`.gitignore`, `.git/info/exclude`, global excludes); shown dimmed.
+    pub ignored: bool,
 }
 
-/// Direct children of `dir`: .gitignore respected (also outside a git repo), `.git` hidden,
-/// dotfiles shown, folders first then names case-insensitively.
+/// Direct children of `dir`, `.git` hidden, dotfiles shown, folders first then names case-insensitively.
+/// Entries git ignores (also outside a git repo) are returned with `ignored` set.
 pub fn list_dir(dir: &str) -> Vec<FileEntry> {
-    let mut out: Vec<FileEntry> = WalkBuilder::new(dir)
+    let visible: std::collections::HashSet<std::ffi::OsString> = WalkBuilder::new(dir)
         .max_depth(Some(1))
         .hidden(false)
         .require_git(false)
@@ -18,10 +20,19 @@ pub fn list_dir(dir: &str) -> Vec<FileEntry> {
         .build()
         .filter_map(Result::ok)
         .filter(|e| e.depth() == 1)
+        .map(|e| e.file_name().to_os_string())
+        .collect();
+    let mut out: Vec<FileEntry> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name() != ".git")
         .map(|e| FileEntry {
             name: e.file_name().to_string_lossy().into_owned(),
             path: e.path().to_string_lossy().into_owned(),
-            is_dir: e.file_type().is_some_and(|t| t.is_dir()),
+            // Follows symlinks, as the walker did.
+            is_dir: e.path().is_dir(),
+            ignored: !visible.contains(&e.file_name()),
         })
         .collect();
     out.sort_by(|a, b| {
@@ -74,6 +85,7 @@ pub fn rank_paths(root: &str, rel_paths: impl Iterator<Item = String>, query: &s
             name: r.rsplit('/').next().unwrap_or(&r).to_string(),
             path: format!("{base}/{r}"),
             is_dir: false,
+            ignored: false,
         })
         .collect()
 }
@@ -97,7 +109,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn lists_sorted_hides_git_and_ignored() {
+    fn lists_sorted_hides_git_and_flags_ignored() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path();
         fs::create_dir_all(p.join(".git")).unwrap();
@@ -107,8 +119,12 @@ mod tests {
         fs::write(p.join("b.md"), "").unwrap();
         fs::write(p.join("A.md"), "").unwrap();
         fs::write(p.join("x.log"), "").unwrap();
-        let names: Vec<_> = list_dir(p.to_str().unwrap()).into_iter().map(|e| e.name).collect();
-        assert_eq!(names, ["src", ".gitignore", "A.md", "b.md"]);
+        let v = list_dir(p.to_str().unwrap());
+        let got: Vec<_> = v.iter().map(|e| (e.name.as_str(), e.ignored)).collect();
+        assert_eq!(
+            got,
+            [("src", false), ("target", true), (".gitignore", false), ("A.md", false), ("b.md", false), ("x.log", true)]
+        );
     }
 
     #[test]
