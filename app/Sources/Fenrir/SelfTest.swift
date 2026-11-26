@@ -57,6 +57,7 @@ enum SelfTest {
             case "scroll": await scroll(model)
             case "fill": await fill(model)
             case "cursor": await CursorSelfTest.run(model)
+            case "scrolldraw": await ScrollDrawSelfTest.run(model)
             case "optdel": await optDel(model)
             case "optarrow": await optArrow(model)
             case "scrollreal": await scrollReal(model)
