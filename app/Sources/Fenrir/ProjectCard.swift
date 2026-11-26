@@ -197,6 +197,14 @@ private struct SessionRow: View {
                 .padding(.leading, 14)
             }
         }
+        .background(GeometryReader { g in
+            Color.clear.onAppear { SessionRowFrames.frames[item.id] = g.frame(in: .global) }
+                .onChange(of: g.frame(in: .global)) { SessionRowFrames.frames[item.id] = $0 }
+        })
+        // The whole row selects its session: the padding around the title and the subagent rows below it
+        // would otherwise fall through to the card's own tap, which reopens the project's last used session.
+        .contentShape(Rectangle())
+        .onTapGesture { if !editing { action() } }
         .onHover { hover = $0 }
     }
 }
