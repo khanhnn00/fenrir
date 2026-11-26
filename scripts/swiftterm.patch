@@ -1,5 +1,5 @@
 diff --git a/Sources/SwiftTerm/Apple/AppleTerminalView.swift b/Sources/SwiftTerm/Apple/AppleTerminalView.swift
-index b80fb13..562d6d5 100644
+index b80fb13..07c7c7e 100644
 --- a/Sources/SwiftTerm/Apple/AppleTerminalView.swift
 +++ b/Sources/SwiftTerm/Apple/AppleTerminalView.swift
 @@ -88,6 +88,7 @@ extension TerminalView {
@@ -33,15 +33,66 @@ index b80fb13..562d6d5 100644
          }
          res.append (NSAttributedString(string: str, attributes: getAttributes(attr, withUrl: hasUrl)))
          updateSelectionAttributesIfNeeded(attributedLine: res, row: row, cols: cols)
-@@ -642,6 +648,7 @@ extension TerminalView {
+@@ -565,9 +571,30 @@ extension TerminalView {
+             let lineInfo = buildAttributedString(row: row, line: line, cols: terminal.cols)
+             let ctline = CTLineCreateWithAttributedString(lineInfo.attrStr)
+         
++            // Glyphs are placed by the cell their character came from, not by glyph count: ligatures
++            // (->, ==) and marks that form no glyph of their own make the two differ and would
++            // shift the rest of the row sideways.
++            var cellStart = [Int](repeating: 0, count: terminal.cols + 1)
++            for c in 0..<terminal.cols {
++                let cd = line[c]
++                cellStart[c + 1] = cellStart[c] + (cd.code == 0 || BoxDrawing.handles(cd.code) ? 1 : cd.getCharacter().utf16.count)
++            }
++            func cellOf(_ index: Int) -> Int {
++                var lo = 0, hi = terminal.cols - 1
++                while lo < hi {
++                    let mid = (lo + hi) / 2
++                    if cellStart[mid + 1] <= index { lo = mid + 1 } else { hi = mid }
++                }
++                return lo
++            }
+             var col = 0
+             for run in CTLineGetGlyphRuns(ctline) as? [CTRun] ?? [] {
++                let strRange = CTRunGetStringRange(run)
++                col = cellOf(strRange.location)
++                let runCells = max(cellOf(max(strRange.location + strRange.length - 1, 0)) + 1 - col, 1)
+                 let runGlyphsCount = CTRunGetGlyphCount(run)
++                var glyphIndices = [CFIndex](repeating: 0, count: runGlyphsCount)
++                CTRunGetStringIndices(run, CFRange(), &glyphIndices)
+                 let runAttributes = CTRunGetAttributes(run) as? [NSAttributedString.Key: Any] ?? [:]
+                 let runFont = runAttributes[.font] as! TTFont
  
-                 col += runGlyphsCount
+@@ -577,7 +604,7 @@ extension TerminalView {
+                 }
+ 
+                 var positions = runGlyphs.enumerated().map { (i: Int, glyph: CGGlyph) -> CGPoint in
+-                    CGPoint(x: lineOrigin.x + (cellDimension.width * CGFloat(col + i)), y: lineOrigin.y + ceil(lineLeading + lineDescent))
++                    CGPoint(x: lineOrigin.x + (cellDimension.width * CGFloat(cellOf(glyphIndices[i]))), y: lineOrigin.y + ceil(lineLeading + lineDescent))
+                 }
+ 
+                 var backgroundColor: TTColor?
+@@ -610,7 +637,7 @@ extension TerminalView {
+                     }
+                     #endif
+                     
+-                    if col + runGlyphsCount >= terminal.cols {
++                    if col + runCells >= terminal.cols {
+                         size.width += frame.width - size.width
+                     }
+ 
+@@ -640,8 +667,8 @@ extension TerminalView {
+                 // Draw other attributes
+                 drawRunAttributes(runAttributes, glyphPositions: positions, in: context)
+ 
+-                col += runGlyphsCount
              }
 +            drawBoxCells(line: line, origin: lineOrigin, context: context)
              // Render any sixel content last
              if let images = lineInfo.images {
                  let rowBase = frame.height - (CGFloat(row) * cellDimension.height)
-@@ -785,8 +792,27 @@ extension TerminalView {
+@@ -785,8 +812,27 @@ extension TerminalView {
          let offset = (cellDimension.height * (CGFloat(buffer.y-(buffer.yDisp-buffer.yBase)+1)))
          let lineOrigin = CGPoint(x: 0, y: frame.height - offset)
          #endif
@@ -70,7 +121,7 @@ index b80fb13..562d6d5 100644
      
      // Does not use a default argument and merge, because it is called back
      func updateDisplay ()
-@@ -895,6 +921,9 @@ extension TerminalView {
+@@ -895,6 +941,9 @@ extension TerminalView {
          }
      }
      
@@ -80,7 +131,7 @@ index b80fb13..562d6d5 100644
      public func scroll (toPosition: Double)
      {
          userScrolling = true
-@@ -923,6 +952,8 @@ extension TerminalView {
+@@ -923,6 +972,8 @@ extension TerminalView {
          if row != terminal.buffer.yDisp {
              
              terminal.buffer.yDisp = row
@@ -89,7 +140,7 @@ index b80fb13..562d6d5 100644
              
              // tell the terminal we want to refresh all the rows
              terminal.refresh (startRow: 0, endRow: terminal.rows)
-@@ -973,12 +1004,15 @@ extension TerminalView {
+@@ -973,12 +1024,15 @@ extension TerminalView {
      func feedPrepare()
      {
          search.invalidate()
@@ -106,7 +157,7 @@ index b80fb13..562d6d5 100644
          suspendDisplayUpdates ()
          queuePendingDisplay()
      }
-@@ -1016,6 +1050,7 @@ extension TerminalView {
+@@ -1016,6 +1070,7 @@ extension TerminalView {
      public func send(data: ArraySlice<UInt8>)
      {
          ensureCaretIsVisible ()
@@ -114,7 +165,7 @@ index b80fb13..562d6d5 100644
          terminalDelegate?.send (source: self, data: data)
      }
      
-@@ -1207,3 +1242,10 @@ extension TerminalView {
+@@ -1207,3 +1262,10 @@ extension TerminalView {
      
  }
  #endif
@@ -565,7 +616,7 @@ index dee7670..b03b212 100644
          // we do not want to steal hits, let the terminal view take them
          return nil
 diff --git a/Sources/SwiftTerm/Mac/MacTerminalView.swift b/Sources/SwiftTerm/Mac/MacTerminalView.swift
-index 68d74f0..a34f9c3 100644
+index 68d74f0..0576328 100644
 --- a/Sources/SwiftTerm/Mac/MacTerminalView.swift
 +++ b/Sources/SwiftTerm/Mac/MacTerminalView.swift
 @@ -306,7 +306,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
@@ -622,7 +673,7 @@ index 68d74f0..a34f9c3 100644
              }
              return
          } else if eventFlags.contains (.control) {
-@@ -826,8 +827,13 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -826,8 +835,13 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
          }
      }
      
@@ -637,7 +688,7 @@ index 68d74f0..a34f9c3 100644
              sharedMouseEvent(with: event)
              return
          }
-@@ -861,18 +867,80 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -861,18 +875,80 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
          return cd.getPayload()
      }
      
@@ -725,7 +776,7 @@ index 68d74f0..a34f9c3 100644
              return
          }
          
-@@ -887,7 +955,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -887,7 +963,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
      public override func mouseDragged(with event: NSEvent) {
          let mouseHit = calculateMouseHit(with: event)
          let hit = mouseHit.grid
@@ -734,7 +785,7 @@ index 68d74f0..a34f9c3 100644
              if terminal.mouseMode.sendMotionEvent() {
                  let flags = encodeMouseEvent(with: event)
              
-@@ -895,11 +963,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -895,11 +971,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
              
                  return
              }
@@ -749,7 +800,7 @@ index 68d74f0..a34f9c3 100644
          if selection.active {
              selection.dragExtend(row: hit.row, col: hit.col)
          } else {
-@@ -983,6 +1051,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -983,6 +1059,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
      
      public override func mouseMoved(with event: NSEvent) {
          let hit = calculateMouseHit(with: event)
@@ -757,7 +808,7 @@ index 68d74f0..a34f9c3 100644
          if commandActive {
              if let payload = getPayload(for: event) as? String {
                  previewUrl (payload: payload)
-@@ -995,10 +1064,35 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -995,10 +1072,35 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
          }
      }
      
@@ -794,7 +845,7 @@ index 68d74f0..a34f9c3 100644
          let velocity = calcScrollingVelocity(delta: Int (abs (event.deltaY)))
          if event.deltaY > 0 {
              scrollUp (lines: velocity)
-@@ -1140,6 +1234,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
+@@ -1140,6 +1242,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations,
      public func iTermContent (source: Terminal, content: ArraySlice<UInt8>) {
          terminalDelegate?.iTermContent(source: self, content: content)
      }
