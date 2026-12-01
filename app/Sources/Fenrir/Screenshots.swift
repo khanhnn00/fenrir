@@ -34,6 +34,9 @@ enum Screenshots {
         model.panelTab = .context
         await SelfTest.pause(1)
         snapshot(dir + "/context.png")
+        model.showMeetings = true
+        await SelfTest.pause(1)
+        snapshot(dir + "/meetings.png")
     }
 
     static func snapshot(_ path: String) {

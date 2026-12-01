@@ -9,12 +9,14 @@ extension AppModel {
 
     func showTerminal() {
         tabs[activeIndex].shownFile = nil
+        showMeetings = false
         showSftp = false
         focusTerminal()
     }
 
     func show(file doc: FileDoc) {
         tabs[activeIndex].shownFile = doc.id
+        showMeetings = false
         showSftp = false
     }
 

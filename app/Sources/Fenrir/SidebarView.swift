@@ -10,6 +10,7 @@ struct SidebarView: View {
             SidebarHeader()
             ScrollView {
                 LazyVStack(spacing: 8) {
+                    MeetingsRow()
                     if entries.isEmpty { EmptyProjects() }
                     list(entries)
                 }
@@ -38,8 +39,8 @@ struct SidebarView: View {
     @ViewBuilder private func list(_ projects: [Project]) -> some View {
         ForEach(projects, id: \.id) { p in
             ProjectCard(project: p, machineName: model.machine(of: p)?.name ?? "Local", sessions: model.sessions(of: p),
-                        selectedSessionID: model.selectedSessionID,
-                        focused: model.focusedProjectID == p.id,
+                        selectedSessionID: model.showMeetings ? nil : model.selectedSessionID,
+                        focused: model.focusedProjectID == p.id && !model.showMeetings,
                         onOpenProject: { model.open(project: p) }, onSelect: { model.select(sessionID: $0.id) },
                         onClose: { model.requestClose($0) },
                         onRenameProject: { model.rename(p, to: $0) }, onRenameSession: { model.rename($0, to: $1) },
@@ -90,6 +91,30 @@ struct SidebarRail: View {
         }
         .padding(.top, Space.s).padding(.horizontal, Space.xs).frame(width: 40)
         .background(SidebarMaterial())
+    }
+}
+
+private struct MeetingsRow: View {
+    @EnvironmentObject var model: AppModel
+    @State private var hover = false
+
+    var body: some View {
+        Button { model.showMeetings = true } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "person.2.wave.2").frame(width: 18)
+                Text("Meetings").font(.system(size: 13, weight: .medium))
+                Spacer()
+                if model.unassignedMeetings > 0 {
+                    Text("\(model.unassignedMeetings)").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 1).background(Capsule().fill(Color.accentColor))
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(model.showMeetings ? Color.accentColor.opacity(0.13) : hover ? Color.primary.opacity(0.07) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { hover = $0 }
     }
 }
 
