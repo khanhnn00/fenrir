@@ -1,7 +1,10 @@
 use crate::command::SessionCommand;
 use crate::error::FenrirError;
+use crate::events::AgentKind;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
+use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::thread;
@@ -18,6 +21,7 @@ pub struct Session {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+    shell_pid: Option<u32>,
 }
 
 fn err<E: std::fmt::Display>(e: E) -> FenrirError {
@@ -61,7 +65,9 @@ impl Session {
         for k in ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SESSION_ATTENDED"] {
             b.env_remove(k);
         }
-        let child = Arc::new(Mutex::new(pair.slave.spawn_command(b).map_err(err)?));
+        let spawned = pair.slave.spawn_command(b).map_err(err)?;
+        let shell_pid = spawned.process_id();
+        let child = Arc::new(Mutex::new(spawned));
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(err)?;
         let writer = pair.master.take_writer().map_err(err)?;
@@ -76,7 +82,7 @@ impl Session {
             }
             listener.on_exit(exit_code(&waiter));
         });
-        Ok(Session { master: pair.master, writer, child })
+        Ok(Session { master: pair.master, writer, child, shell_pid })
     }
 
     pub fn write(&mut self, data: &[u8]) -> Result<(), FenrirError> {
@@ -91,6 +97,75 @@ impl Session {
     pub fn is_alive(&mut self) -> bool {
         matches!(self.child.lock().unwrap().try_wait(), Ok(None))
     }
+
+    /// True when the PTY's foreground process group is the spawned login shell itself (i.e. idle at
+    /// the shell prompt, with no foreground TUI or agent running).
+    pub fn is_at_shell_prompt(&self) -> bool {
+        let Some(shell) = self.shell_pid else { return false };
+        match self.master.process_group_leader() {
+            Some(pgid) if pgid > 0 => pgid == shell as i32,
+            _ => false,
+        }
+    }
+
+    /// Detects whether `agy` or `claude` is currently running in the PTY's foreground process group.
+    pub fn foreground_agent(&self) -> Option<AgentKind> {
+        let shell = self.shell_pid? as i32;
+        let pgid = self.master.process_group_leader()?;
+        if pgid <= 0 || pgid == shell {
+            return None;
+        }
+        if let Some(path) = pid_path(pgid) {
+            if let Some(kind) = classify_binary(&path) {
+                return Some(kind);
+            }
+        }
+        // Handle Node/script wrappers (e.g. `node /path/to/agy` or `node .../claude/cli.js`).
+        let out = Command::new("ps").args(["-o", "args=", "-p", &pgid.to_string()]).output().ok()?;
+        classify_args(&String::from_utf8_lossy(&out.stdout))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn pid_path(pid: i32) -> Option<String> {
+    extern "C" {
+        fn proc_pidpath(pid: i32, buffer: *mut u8, buffersize: u32) -> i32;
+    }
+    let mut buf = [0u8; 4096];
+    let len = unsafe { proc_pidpath(pid, buf.as_mut_ptr(), buf.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    String::from_utf8(buf[..len as usize].to_vec()).ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pid_path(_pid: i32) -> Option<String> {
+    None
+}
+
+fn classify_binary(path: &str) -> Option<AgentKind> {
+    let base = Path::new(path).file_name()?.to_str()?;
+    match base {
+        "agy" | "antigravity" => Some(AgentKind::Agy),
+        "claude" => Some(AgentKind::Claude),
+        _ => None,
+    }
+}
+
+fn classify_args(args: &str) -> Option<AgentKind> {
+    for tok in args.split_whitespace().take(4) {
+        if let Some(kind) = classify_binary(tok) {
+            return Some(kind);
+        }
+        if tok.contains("@anthropic-ai/claude-code") || tok.contains("/claude-code/") {
+            return Some(AgentKind::Claude);
+        }
+        if tok.contains("antigravity-cli") || tok.ends_with("/agy.js") || tok.ends_with("/agy.mjs") {
+            return Some(AgentKind::Agy);
+        }
+    }
+    None
 }
 
 impl Drop for Session {
@@ -152,5 +227,30 @@ mod tests {
             }
             assert_eq!(*l.0.lock().unwrap(), Some(want));
         }
+    }
+
+    #[test]
+    fn classifies_agent_binaries_and_node_wrappers() {
+        assert_eq!(classify_binary("/opt/homebrew/bin/agy"), Some(AgentKind::Agy));
+        assert_eq!(classify_binary("/usr/local/bin/antigravity"), Some(AgentKind::Agy));
+        assert_eq!(classify_binary("/Users/u/.local/bin/claude"), Some(AgentKind::Claude));
+        assert_eq!(classify_binary("/bin/zsh"), None);
+        assert_eq!(classify_args("node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume abc"), Some(AgentKind::Claude));
+        assert_eq!(classify_args("/usr/local/bin/node /Users/u/.antigravity/bin/agy --conversation 123"), Some(AgentKind::Agy));
+        assert_eq!(classify_args("/usr/local/bin/antigravity --conversation 123"), Some(AgentKind::Agy));
+        assert_eq!(classify_args("vim README.md"), None);
+    }
+
+    #[test]
+    fn detects_shell_prompt_vs_foreground_command() {
+        let l = Arc::new(Collect(Mutex::new(vec![])));
+        let cmd = SessionCommand { program: "/bin/sh".into(), args: vec!["-i".into()], cwd: Some("/tmp".into()), env: vec![] };
+        let s = Session::spawn(&cmd, 80, 24, l).unwrap();
+        let end = Instant::now() + Duration::from_secs(3);
+        while !s.is_at_shell_prompt() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(30));
+        }
+        assert!(s.is_at_shell_prompt());
+        assert_eq!(s.foreground_agent(), None);
     }
 }

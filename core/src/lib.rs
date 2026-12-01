@@ -18,6 +18,7 @@ mod remote_events;
 mod remote_hooks;
 mod session;
 mod sftp;
+mod skills;
 mod ssh;
 mod transfer;
 mod transfer_run;
@@ -27,7 +28,7 @@ mod transfer_tests;
 pub use agent_tracker::{AgentTracker, Notice, TrackedState, Update};
 pub use coder::CoderWorkspace;
 pub use error::FenrirError;
-pub use events::{AgentInfo, EventKind, HookEvent, TmuxAttach};
+pub use events::{AgentInfo, AgentKind, EventKind, HookEvent, TmuxAttach};
 pub use files::FileEntry;
 pub use forward::{ForwardStatus, PortForward};
 pub use meeting_store::Meeting;
@@ -35,8 +36,10 @@ pub use connector::{Connector, Detection, Mapping, PreviewItem};
 pub use meetings::FetchSummary;
 pub use ports::ListeningPort;
 pub use registry::{Machine, Project};
+pub use remote_hooks::RemoteHookStatus;
 pub use session::OutputListener;
 pub use sftp::SftpEntry;
+pub use skills::SkillInfo;
 pub use transfer::{ConflictPolicy, Direction, TransferItem, TransferState};
 
 use events::EventTail;
@@ -220,6 +223,16 @@ impl FenrirCore {
         self.sessions.lock().unwrap().get_mut(&id).is_some_and(|e| e.session.is_alive())
     }
 
+    /// True when the local PTY's foreground process group is back at its login shell prompt.
+    pub fn session_is_at_shell_prompt(&self, id: i64) -> bool {
+        self.sessions.lock().unwrap().get(&id).is_some_and(|e| e.session.is_at_shell_prompt())
+    }
+
+    /// Which agent (`agy` or `claude`) is currently in the foreground of a local PTY, if any.
+    pub fn session_foreground_agent(&self, id: i64) -> Option<AgentKind> {
+        self.sessions.lock().unwrap().get(&id).and_then(|e| e.session.foreground_agent())
+    }
+
     /// Kills and forgets the session; a tmux the user started on the host keeps running.
     pub fn close_session(&self, id: i64) {
         self.sessions.lock().unwrap().remove(&id);
@@ -350,9 +363,24 @@ impl FenrirCore {
     /// Children of a remote directory, same rules as `list_dir`.
     /// Last-write times of subagent transcripts of a Claude session, so long subagents stay counted
     /// as running between hook events. `host` None reads this Mac; ids without a transcript are omitted.
-    /// Last write to the main transcript of a Claude session, epoch ms (whole seconds for remote
-    /// hosts); `None` when it cannot be read. A write after a Stop means a stop hook kept claude going.
-    pub fn transcript_mtime(&self, host: Option<String>, cwd: String, claude_session: String) -> Option<i64> {
+    /// Last write to the main transcript of an agent session, epoch ms (whole seconds for remote
+    /// hosts); `None` when it cannot be read. Uses `transcript_path` when supplied by the hook,
+    /// otherwise falls back to Claude Code's `.claude/projects/<slug>/<session>.jsonl`.
+    pub fn transcript_mtime(&self, host: Option<String>, cwd: String, claude_session: String, transcript_path: Option<String>) -> Option<i64> {
+        let explicit = transcript_path.filter(|p| !p.is_empty());
+        if let Some(p) = explicit {
+            return match host {
+                None => {
+                    let t = std::fs::metadata(&p).ok()?.modified().ok()?;
+                    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
+                }
+                Some(h) => {
+                    let q = ssh::quote(&p);
+                    let out = self.ssh.run(&h, &format!("stat -c %Y {q} 2>/dev/null || stat -f %m {q} 2>/dev/null"), None, std::time::Duration::from_secs(10)).ok()?;
+                    out.trim().parse::<i64>().ok().map(|s| s * 1000)
+                }
+            };
+        }
         if !claude_session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return None; }
         let slug: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let rel = format!(".claude/projects/{slug}/{claude_session}.jsonl");
@@ -512,9 +540,14 @@ impl FenrirCore {
         self.transfers.clear_finished()
     }
 
-    /// Whether the Fenrir hook script is on the host and wired into its Claude settings. Read-only.
+    /// Whether the Fenrir hook script is on the host and wired into Claude or Antigravity hooks. Read-only.
     pub fn remote_hooks_installed(&self, host: String) -> Result<bool, FenrirError> {
         remote_hooks::status(&self.ssh, &host)
+    }
+
+    /// Detailed hook wiring status on `host` (Claude Code and Antigravity CLI). Read-only.
+    pub fn remote_hook_status(&self, host: String) -> Result<RemoteHookStatus, FenrirError> {
+        remote_hooks::detailed_status(&self.ssh, &host)
     }
 
     /// Copies the hook script to the host and wires its `~/.claude/settings.json` (backup first,
@@ -557,6 +590,17 @@ impl FenrirCore {
     pub fn forward_detect(&self, host: String) -> Result<Vec<ListeningPort>, FenrirError> {
         let out = self.ssh.run(&host, ports::DETECT_CMD, None, std::time::Duration::from_secs(15))?;
         Ok(ports::parse_listening(&out))
+    }
+
+    /// Available Claude Code and Antigravity skills for `project_path` (local when `host` is None).
+    pub fn list_skills(&self, host: Option<String>, project_path: String) -> Result<Vec<SkillInfo>, FenrirError> {
+        match host {
+            None => {
+                let home = std::env::var("HOME").unwrap_or_default();
+                Ok(skills::list_local(std::path::Path::new(&home), std::path::Path::new(&project_path)))
+            }
+            Some(h) => skills::list_remote(&self.ssh, &h, &project_path),
+        }
     }
 }
 

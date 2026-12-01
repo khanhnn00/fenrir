@@ -1,16 +1,15 @@
 #!/usr/bin/env node
-// Claude Code hook: appends {cwd, session_id, event, ts, fenrir_session, message, agents} to
-// $FENRIR_HOME/events.ndjson (default ~/.fenrir) so Fenrir can show agent state.
-// `agents` lists the session's running subagents, read from
-// <transcript dir>/<session id>/subagents (meta not finished, transcript written within 10 minutes).
-// `title` is the conversation name from the transcript (user-set name, else the generated title);
-// `prompt` is the submitted prompt of a UserPromptSubmit.
+// Fenrir agent hook (Claude Code + Antigravity CLI):
+// Appends normalized event JSON lines to $FENRIR_HOME/events.ndjson (default ~/.fenrir).
+// - Claude Code sends snake_case on stdin and needs no stdout.
+// - Antigravity CLI sends camelCase (protojson) on stdin and requires valid JSON on stdout (`{}`).
 // Never blocks or fails the agent: every error is swallowed.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const RUNNING_WINDOW_MS = 10 * 60 * 1000;
+const IS_AGY_ARG = process.argv.includes('--agy');
 
 function runningAgents(transcript) {
   const out = [];
@@ -64,36 +63,73 @@ function conversationTitle(transcript) {
   }
 }
 
+function attachSessionIds(line) {
+  if (process.env.FENRIR_SESSION) line.fenrir_session = process.env.FENRIR_SESSION;
+  // Remote sessions run in a Fenrir tmux session (env vars do not cross ssh): its name identifies the session.
+  if (process.env.TMUX) {
+    try {
+      const name = require('child_process').execFileSync('tmux', ['display-message', '-p', '#S'], { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      if (name) line.tmux_session = name;
+    } catch (_) {}
+  }
+}
+
 let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (c) => (input += c));
 process.stdin.on('end', () => {
+  let isAgy = IS_AGY_ARG;
   try {
     const p = JSON.parse(input);
+    isAgy = IS_AGY_ARG || Boolean(p.hookEventName || p.conversationId);
     const dir = process.env.FENRIR_HOME || path.join(os.homedir(), '.fenrir');
-    fs.mkdirSync(dir, { recursive: true });
+
+    if (isAgy) {
+      // ~/.gemini/config/hooks.json is shared by Antigravity CLI, Desktop App, and IDE.
+      // Only record events from terminals running inside Fenrir (local FENRIR_SESSION or remote TMUX).
+      if (!process.env.FENRIR_SESSION && !process.env.TMUX) return;
+      const event = String(p.hookEventName || '');
+      if (event !== 'SessionStart' && event !== 'PreInvocation' && event !== 'Stop') return;
+      const cwd = p.cwd || (Array.isArray(p.workspacePaths) && p.workspacePaths[0]) || process.cwd();
+      const line = {
+        agent: 'agy',
+        cwd,
+        session_id: p.conversationId || '',
+        event,
+        ts: Date.now(),
+      };
+      if (p.transcriptPath) line.transcript_path = String(p.transcriptPath);
+      if (p.lastUserInput) line.prompt = String(p.lastUserInput).replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (typeof p.fullyIdle === 'boolean') line.fully_idle = p.fullyIdle;
+      if (p.terminationReason) line.termination_reason = String(p.terminationReason);
+      if (p.error) line.message = String(p.error).slice(0, 300);
+      attachSessionIds(line);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(path.join(dir, 'events.ndjson'), JSON.stringify(line) + '\n');
+      return;
+    }
+
     const line = {
+      agent: 'claude',
       cwd: p.cwd || process.cwd(),
       session_id: p.session_id || '',
       event: p.hook_event_name || '',
       ts: Date.now(),
     };
+    if (p.transcript_path) line.transcript_path = String(p.transcript_path);
     if (p.agent_id) line.agent_id = String(p.agent_id);
     if (p.agent_type) line.agent_type = String(p.agent_type);
     line.agents = runningAgents(p.transcript_path);
     const title = conversationTitle(p.transcript_path);
     if (title) line.title = title;
     if (p.prompt) line.prompt = String(p.prompt).replace(/\s+/g, ' ').trim().slice(0, 120);
-    if (process.env.FENRIR_SESSION) line.fenrir_session = process.env.FENRIR_SESSION;
-    // Remote sessions run in a Fenrir tmux session (env vars do not cross ssh): its name identifies the session.
-    if (process.env.TMUX) {
-      try {
-        const name = require('child_process').execFileSync('tmux', ['display-message', '-p', '#S'], { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-        if (name) line.tmux_session = name;
-      } catch (_) {}
-    }
+    attachSessionIds(line);
     if (p.message) line.message = String(p.message).slice(0, 300);
+    fs.mkdirSync(dir, { recursive: true });
     fs.appendFileSync(path.join(dir, 'events.ndjson'), JSON.stringify(line) + '\n');
-  } catch (_) {}
-  process.exit(0);
+  } catch (_) {
+  } finally {
+    if (isAgy) process.stdout.write('{}\n');
+    process.exit(0);
+  }
 });

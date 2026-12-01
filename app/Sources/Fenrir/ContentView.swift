@@ -50,7 +50,9 @@ struct MachineView: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                if !model.activeFiles.isEmpty && !model.showMeetings && !model.showSftp { FileStrip() }
+                if !model.showMeetings && !model.showSftp && (!model.activeFiles.isEmpty || (model.selectedSession?.extraTerminals.isEmpty == false)) {
+                    FileStrip()
+                }
                 ZStack {
                     TerminalStack().opacity(model.showMeetings || model.showSftp || model.shownDoc != nil || model.selectedSession == nil ? 0 : 1)
                     if let s = model.selectedSession, s.host != nil, !model.showMeetings, !model.showSftp, model.shownDoc == nil {

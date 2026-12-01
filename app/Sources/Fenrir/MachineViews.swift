@@ -37,7 +37,7 @@ struct TabBar: View {
     private var tabs: some View {
         HStack(spacing: Space.xs) {
             ForEach(model.tabs) { tab in TabItem(tab: tab, active: tab.id == model.activeTabID) }
-            BarButton(icon: "plus", help: "New tab: open another machine, ⌘N") { model.newTab() }
+            BarButton(icon: "plus", help: "New tab: open another machine, ⌥⌘N") { model.newTab() }
             Spacer(minLength: 0)
             BarButton(icon: "sidebar.right", help: "Show or hide the Files and Context panel, ⌥⌘\\", on: model.showPanel) { model.showPanel.toggle() }
                 .disabled(model.activeMachine == nil)

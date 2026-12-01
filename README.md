@@ -78,9 +78,10 @@ To try it without touching your own data: `open -n --env FENRIR_HOME=$(mktemp -d
 | Keys | Action |
 |---|---|
 | ⌘1 … ⌘9 | Select project |
-| ⌘T | New session in the current project |
-| ⌘N | New tab (machine picker) |
-| ⌘W | Close session |
+| ⌘N | New session in the current project |
+| ⌘T | New terminal tab in the current session |
+| ⌥⌘N | New machine tab (machine picker) |
+| ⌘W | Close file, extra terminal, or session |
 | ⇧⌘W | Close tab (sessions keep running) |
 | ⇧⌘[ / ⇧⌘] | Previous / next tab |
 | ⌘K | Quick switch |

@@ -38,8 +38,8 @@ enum DemoShots {
         await SelfTest.pause(2)
         func ev(_ kind: EventKind, _ p: Project, _ msg: String? = nil) {
             let s = model.sessions(of: p).first!
-            model.handle(HookEvent(kind: kind, cwd: p.path, claudeSession: "demo", fenrirSession: s.id, projectId: p.id,
-                                   message: msg, tsMs: Int64(Date().timeIntervalSince1970 * 1000) - 130_000, agentId: nil, agentType: nil, agents: nil, title: nil, prompt: nil, ordinal: nil, tmuxSession: nil))
+            model.handle(HookEvent(agent: .claude, kind: kind, cwd: p.path, claudeSession: "demo", fenrirSession: s.id, projectId: p.id,
+                                   message: msg, tsMs: Int64(Date().timeIntervalSince1970 * 1000) - 130_000, agentId: nil, agentType: nil, agents: nil, title: nil, prompt: nil, ordinal: nil, tmuxSession: nil, transcriptPath: nil, fullyIdle: nil, terminationReason: nil))
         }
         ev(.working, apiP)
         ev(.idle, webP)
