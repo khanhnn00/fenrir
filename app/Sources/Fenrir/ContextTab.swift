@@ -1,10 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// `<repo>/.harness/HANDOFF.md` of this project.
+/// `<repo>/.harness/HANDOFF.md` plus the meetings assigned to this project.
 @MainActor
 final class ContextModel: ObservableObject {
     @Published private(set) var handoff: String?
+    @Published private(set) var meetings: [Meeting] = []
     private let core: FenrirCore
     private let project: Project
     private var watcher: FSWatcher?
@@ -30,6 +31,7 @@ final class ContextModel: ObservableObject {
     deinit { poll?.cancel() }
 
     func reload() {
+        meetings = (try? core.listMeetings(projectId: project.id)) ?? []
         guard let host = project.host else {
             handoff = try? String(contentsOfFile: project.path + "/.harness/HANDOFF.md", encoding: .utf8)
             return
@@ -37,6 +39,20 @@ final class ContextModel: ObservableObject {
         let (core, path) = (core, project.path + "/.harness/HANDOFF.md")
         Task {
             handoff = try? await Task.detached { try core.readRemoteFile(host: host, path: path, maxBytes: 300_000) }.value
+        }
+    }
+
+    /// Opens an assigned meeting file; remote ones are downloaded first.
+    func open(_ m: Meeting) {
+        guard let f = m.filePath else { return }
+        guard let host = project.host else { NSWorkspace.shared.open(URL(fileURLWithPath: f)); return }
+        let dir = NSTemporaryDirectory() + "fenrir-remote/\(host)"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let local = dir + "/" + (f as NSString).lastPathComponent
+        let core = core
+        Task {
+            try? await Task.detached { try core.downloadRemoteFile(host: host, path: f, localPath: local, maxBytes: 5_000_000) }.value
+            NSWorkspace.shared.open(URL(fileURLWithPath: local))
         }
     }
 }
@@ -57,6 +73,21 @@ struct ContextTab: View {
                         MarkdownView(text: h)
                     } else {
                         note("No .harness/HANDOFF.md in this project yet.")
+                    }
+                }
+                section("Meetings", icon: "person.2.wave.2") {
+                    if model.meetings.isEmpty {
+                        note("No meetings assigned. Assign one from Meetings in the sidebar.")
+                    }
+                    ForEach(model.meetings, id: \.id) { m in
+                        Button { model.open(m) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(m.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
+                                Text(String(m.heldAt.prefix(10))).font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+                        }.buttonStyle(.plain)
                     }
                 }
             }

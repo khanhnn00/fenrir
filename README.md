@@ -8,7 +8,7 @@
 
 <p align="center">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white">
-  <img alt="Agents: Claude Code" src="https://img.shields.io/badge/agents-Claude%20Code-D97757">
+  <img alt="Agents: Claude Code and Antigravity CLI" src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Antigravity-D97757">
   <img alt="Remote: SSH and Coder" src="https://img.shields.io/badge/remote-SSH%20%7C%20Coder-5A67D8">
   <img alt="Swift" src="https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-core-DEA584?logo=rust&logoColor=black">
@@ -26,7 +26,7 @@ Fenrir keeps every project you work on in one list. Each project is a card with 
 
 | | |
 |---|---|
-| Agents | Claude Code |
+| Agents | Claude Code, Antigravity CLI |
 | Machines | This Mac, any host reachable over SSH, and Coder workspaces |
 
 Built with Swift (SwiftUI, SwiftTerm) for the app and Rust for the core.
@@ -43,6 +43,8 @@ Built with Swift (SwiftUI, SwiftTerm) for the app and Rust for the core.
 - **Local and remote side by side**: a tab per machine. Add any SSH host or pick a running Coder workspace; each remote terminal is its own login shell in the project folder.
 - **Files in the same window**: a live file tree next to the terminal. Create, rename and delete files and folders from the right-click menu, edit text files in tabs and save them back (also on remote hosts), find files as you type.
 - **Binary files too**: anything Quick Look can show (PDFs, images, spreadsheets, Word and slide documents) opens in a preview tab; remote ones are downloaded first. Downloads go to a folder you choose, ~/Downloads by default.
+- **Several terminals per session**: ⌘T opens another terminal beside the current one; each tracks its own agent and comes back on relaunch.
+- **Meetings from any MCP server**: add a connector (URL and key) in Settings, pull meetings into an inbox and assign them to a project; they are written to `<repo>/.harness/meetings/`.
 - **Ports and transfers**: detect listening ports on a remote host and forward them to localhost; a dual-pane SFTP view with a transfer queue and drag in and out of Finder.
 - Light theme by default; dark and system are in Settings.
 
@@ -51,7 +53,7 @@ Built with Swift (SwiftUI, SwiftTerm) for the app and Rust for the core.
 - macOS 14 or newer, Apple Silicon (the build targets `arm64-apple-macosx14.0`)
 - Rust toolchain (`cargo`), Node.js, and the Swift 6 toolchain (Command Line Tools are enough; Xcode is not required)
 - For remote machines: key-based `ssh` access (`ssh -o BatchMode=yes <host> true` must work); for Coder workspaces, the `coder` CLI logged in. `tmux` on the host is optional
-- An agent: [Claude Code](https://claude.com/claude-code) (state and notifications come from its hooks)
+- An agent: [Claude Code](https://claude.com/claude-code) or the Antigravity CLI (`agy`); state and notifications come from their hooks
 
 ## Build
 
@@ -66,9 +68,9 @@ The first build fetches SwiftTerm 1.2.0 into `build/deps/` and compiles the Rust
 
 ## Getting started
 
-1. **Add a project**: click Add Project (⇧⌘N) and pick a folder. Press ⌘T for more sessions in it.
+1. **Add a project**: click Add Project (⇧⌘N) and pick a folder. Press ⌘N for more sessions in it.
 2. **Wire the hooks** (once): `node scripts/install-hooks.cjs` adds Fenrir's hook to `~/.claude/settings.json` (a backup is written first; running it again changes nothing). Settings (⌘,) shows whether it is wired.
-3. **Add a remote machine**: open a new tab (⌘N), choose Add Machine, then type a host, pick one from `~/.ssh/config`, or pick a running Coder workspace. Fenrir tests `ssh -o BatchMode=yes` before saving it. Then Add Project on that tab with an absolute path on the host.
+3. **Add a remote machine**: open a new tab (⌥⌘N), choose Add Machine, then type a host, pick one from `~/.ssh/config`, or pick a running Coder workspace. Fenrir tests `ssh -o BatchMode=yes` before saving it. Then Add Project on that tab with an absolute path on the host.
 4. **Remote notifications**: Settings > Remote machines > Install hooks copies the hook to `~/.fenrir/` on the host and adds it to the host's `~/.claude/settings.json` (needs `node` there). Nothing is installed until you press the button.
 
 To try it without touching your own data: `open -n --env FENRIR_HOME=$(mktemp -d) build/Fenrir.app`.

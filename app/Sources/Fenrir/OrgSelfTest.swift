@@ -23,6 +23,10 @@ enum OrgSelfTest {
         await SelfTest.pause(2)
         Screenshots.snapshot(dir + "/org-card-and-files.png")
         SelfTest.log("terminal tail: \(SelfTest.dump(model, item.id).split(separator: "\n").suffix(6).joined(separator: " | "))")
+        model.showMeetings = true
+        await SelfTest.pause(1)
+        Screenshots.snapshot(dir + "/meetings-connect.png")
+        model.showMeetings = false
         Screenshots.render(AddProjectSheet(host: "dev-ec2", path: "/home/ubuntu/company-api", name: "company-api")
             .environmentObject(model), size: CGSize(width: 460, height: 330), to: dir + "/add-project-organization.png")
         Screenshots.render(SettingsView(core: model.core, onTheme: {}).environmentObject(model),

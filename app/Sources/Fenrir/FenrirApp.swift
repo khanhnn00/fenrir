@@ -73,6 +73,7 @@ struct FenrirApp: App {
             }
             CommandMenu("Go") {
                 Button("Quick Switch…") { model.showQuickSwitcher = true }.keyboardShortcut("k")
+                Button("Meetings") { model.showMeetings = true }.keyboardShortcut("m", modifiers: [.command, .shift])
                     .disabled(model.activeMachine == nil)
                 Button("Previous Tab") { model.switchTab(by: -1) }.keyboardShortcut("[", modifiers: [.command, .shift])
                 Button("Next Tab") { model.switchTab(by: 1) }.keyboardShortcut("]", modifiers: [.command, .shift])
