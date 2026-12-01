@@ -1,4 +1,4 @@
-use crate::events::{AgentInfo, EventKind, HookEvent};
+use crate::events::{AgentInfo, AgentKind, EventKind, HookEvent};
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -12,7 +12,7 @@ pub enum TrackedState {
     Working,
     Idle,
     NeedsInput,
-    /// The main turn stopped but subagents are still running.
+    /// The main turn stopped but subagents or background tasks are still running.
     AgentsRunning,
 }
 
@@ -54,6 +54,8 @@ struct Inner {
     agents: Vec<Agent>,
     /// Subagents whose SubagentStop was seen; a directory scan that still lists them does not revive them.
     stopped: HashSet<String>,
+    /// Antigravity: `Stop` arrived with `fullyIdle: false` (background tasks / subagents still running).
+    bg_tasks_since: Option<i64>,
     shown: (TrackedState, u32),
 }
 
@@ -62,11 +64,15 @@ impl Inner {
         self.agents.iter().filter(move |a| now - a.last_ms <= RUNNING_WINDOW_MS)
     }
 
+    fn bg_active(&self, now: i64) -> bool {
+        self.bg_tasks_since.is_some_and(|ts| now - ts <= RUNNING_WINDOW_MS)
+    }
+
     fn state(&self, now: i64) -> TrackedState {
         match self.main {
             Main::Working => TrackedState::Working,
             Main::NeedsInput => TrackedState::NeedsInput,
-            Main::Idle if self.running(now).next().is_some() => TrackedState::AgentsRunning,
+            Main::Idle if self.running(now).next().is_some() || self.bg_active(now) => TrackedState::AgentsRunning,
             Main::Idle => TrackedState::Idle,
         }
     }
@@ -94,11 +100,24 @@ impl Inner {
         self.agents.retain(|a| scan.iter().any(|s| s.id == a.id) || ts - a.last_ms <= START_GRACE_MS);
     }
 
-    fn update(&mut self, now: i64, notice: Option<Notice>) -> Update {
+    fn clear_subagents(&mut self) {
+        self.agents.clear();
+        self.stopped.clear();
+        self.bg_tasks_since = None;
+    }
+
+    fn update(&mut self, now: i64, notice: Option<Notice>, suppress_agents_done: bool) -> Update {
         self.agents.retain(|a| now - a.last_ms <= RUNNING_WINDOW_MS);
+        if self.bg_tasks_since.is_some_and(|ts| now - ts > RUNNING_WINDOW_MS) {
+            self.bg_tasks_since = None;
+        }
         let state = self.state(now);
         let agents = self.agents.len() as u32;
-        let notice = notice.or((self.shown.0 == TrackedState::AgentsRunning && state == TrackedState::Idle).then_some(Notice::AgentsDone));
+        let notice = if suppress_agents_done {
+            notice
+        } else {
+            notice.or((self.shown.0 == TrackedState::AgentsRunning && state == TrackedState::Idle).then_some(Notice::AgentsDone))
+        };
         self.shown = (state, agents);
         Update { state, agents, first_agent: self.agents.first().map(|a| a.desc.clone()), notice }
     }
@@ -114,17 +133,42 @@ pub struct AgentTracker {
 impl AgentTracker {
     #[uniffi::constructor]
     pub fn new() -> Self {
-        let inner = Inner { main: Main::Idle, claude_session: String::new(), agents: vec![], stopped: HashSet::new(), shown: (TrackedState::Idle, 0) };
+        let inner = Inner {
+            main: Main::Idle,
+            claude_session: String::new(),
+            agents: vec![],
+            stopped: HashSet::new(),
+            bg_tasks_since: None,
+            shown: (TrackedState::Idle, 0),
+        };
         AgentTracker { inner: Mutex::new(inner) }
+    }
+
+    /// The main conversation ID tracked for this session (never overwritten by subagent IDs).
+    pub fn main_session(&self) -> String {
+        self.inner.lock().unwrap().claude_session.clone()
     }
 
     /// Feeds one hook event; `now_ms` is the app's clock.
     pub fn apply(&self, e: HookEvent, now_ms: i64) -> Update {
         let mut t = self.inner.lock().unwrap();
-        if !e.claude_session.is_empty() && e.claude_session != t.claude_session {
+
+        // Antigravity: while the main conversation is busy (Working or waiting on background tasks),
+        // ignore events from other conversation IDs (e.g. child subagents) so they neither clobber
+        // the main conversationId nor flip the main session to Idle prematurely.
+        if e.agent == AgentKind::Agy
+            && !e.claude_session.is_empty()
+            && !t.claude_session.is_empty()
+            && e.claude_session != t.claude_session
+            && (t.main != Main::Idle || t.bg_active(now_ms))
+        {
+            return t.update(now_ms, None, true);
+        }
+
+        let switched_session = !e.claude_session.is_empty() && e.claude_session != t.claude_session;
+        if switched_session {
             if !t.claude_session.is_empty() {
-                t.agents.clear();
-                t.stopped.clear();
+                t.clear_subagents();
             }
             t.claude_session = e.claude_session.clone();
         }
@@ -132,11 +176,32 @@ impl AgentTracker {
             t.reconcile(scan, e.ts_ms);
         }
         let mut notice = None;
+        let mut suppress_agents_done = false;
         match e.kind {
-            EventKind::Working => t.main = Main::Working,
+            EventKind::SessionStart => {
+                if switched_session {
+                    t.main = Main::Idle;
+                    suppress_agents_done = true;
+                }
+            }
+            EventKind::Working => {
+                t.main = Main::Working;
+                t.bg_tasks_since = None;
+            }
             EventKind::Idle => {
                 t.main = Main::Idle;
-                notice = Some(Notice::Done);
+                if e.fully_idle == Some(false) {
+                    t.bg_tasks_since = Some(e.ts_ms);
+                    notice = None;
+                } else {
+                    t.bg_tasks_since = None;
+                    if e.termination_reason.as_deref() == Some("USER_CANCELED") {
+                        notice = None;
+                        suppress_agents_done = true;
+                    } else {
+                        notice = Some(Notice::Done);
+                    }
+                }
             }
             EventKind::NeedsInput => {
                 t.main = Main::NeedsInput;
@@ -156,12 +221,23 @@ impl AgentTracker {
                 }
             }
         }
-        let mut u = t.update(now_ms, notice);
+        let mut u = t.update(now_ms, notice, suppress_agents_done);
         // "Done" is only for a turn that stops with nothing left running.
         if u.state == TrackedState::AgentsRunning && u.notice == Some(Notice::Done) {
             u.notice = None;
         }
         u
+    }
+
+    /// Resets the tracker cleanly to Idle without ringing a Done notice (used when a local agent
+    /// exits abruptly back to the shell prompt without firing Stop).
+    pub fn reset_idle(&self, now_ms: i64) -> Option<Update> {
+        let mut t = self.inner.lock().unwrap();
+        let before = t.shown;
+        t.main = Main::Idle;
+        t.clear_subagents();
+        let u = t.update(now_ms, None, true);
+        ((u.state, u.agents) != before).then_some(u)
     }
 
     /// Subagents counted as running now, longest-running first.
@@ -170,7 +246,6 @@ impl AgentTracker {
         t.running(now_ms).map(|a| AgentInfo { id: a.id.clone(), desc: a.desc.clone(), mtime: a.last_ms }).collect()
     }
 
-    /// Call periodically: returns an update when subagents aged out and the state or count changed.
     /// Ids of subagents counted as running now (to poll their transcripts between hook events).
     pub fn running_ids(&self, now_ms: i64) -> Vec<String> {
         let t = self.inner.lock().unwrap();
@@ -187,10 +262,19 @@ impl AgentTracker {
         }
     }
 
+    /// Extends the background-task window when `transcript.jsonl` is still being written.
+    pub fn touch_bg(&self, mtime_ms: i64) {
+        let mut t = self.inner.lock().unwrap();
+        if let Some(ts) = t.bg_tasks_since.as_mut() {
+            *ts = (*ts).max(mtime_ms);
+        }
+    }
+
+    /// Call periodically: returns an update when subagents/background tasks aged out and the state or count changed.
     pub fn tick(&self, now_ms: i64) -> Option<Update> {
         let mut t = self.inner.lock().unwrap();
         let before = t.shown;
-        let u = t.update(now_ms, None);
+        let u = t.update(now_ms, None, false);
         ((u.state, u.agents) != before).then_some(u)
     }
 }
@@ -207,7 +291,29 @@ mod tests {
     use crate::events::AgentInfo;
 
     fn ev(kind: EventKind, ts: i64) -> HookEvent {
-        HookEvent { kind, cwd: "/w".into(), claude_session: "s".into(), fenrir_session: Some(1), project_id: Some(1), message: None, ts_ms: ts, agent_id: None, agent_type: None, agents: None, title: None, prompt: None, ordinal: None, tmux_session: None }
+        HookEvent {
+            agent: AgentKind::Claude,
+            kind,
+            cwd: "/w".into(),
+            claude_session: "s".into(),
+            fenrir_session: Some(1),
+            project_id: Some(1),
+            message: None,
+            ts_ms: ts,
+            agent_id: None,
+            agent_type: None,
+            agents: None,
+            title: None,
+            prompt: None,
+            ordinal: None,
+            tmux_session: None,
+            transcript_path: None,
+            fully_idle: None,
+            termination_reason: None,
+        }
+    }
+    fn agy_ev(kind: EventKind, session: &str, ts: i64) -> HookEvent {
+        HookEvent { agent: AgentKind::Agy, claude_session: session.into(), ..ev(kind, ts) }
     }
     fn start(id: &str, ts: i64) -> HookEvent {
         HookEvent { agent_id: Some(id.into()), agent_type: Some("worker".into()), ..ev(EventKind::SubagentStart, ts) }
@@ -296,7 +402,6 @@ mod tests {
         let u = t.apply(i, 1_000_000);
         assert_eq!((u.state, u.agents, u.notice), (TrackedState::Idle, 0, Some(Notice::Done)));
 
-        // A running agent that goes silent ages out through tick and ends the "agents running" state.
         let t = AgentTracker::new();
         t.apply(start("a1", 0), 0);
         assert_eq!(t.apply(ev(EventKind::Idle, 100), 100).state, TrackedState::AgentsRunning);
@@ -311,7 +416,6 @@ mod tests {
         let t = AgentTracker::new();
         t.apply(start("a1", 1000), 1000);
         t.apply(ev(EventKind::Idle, 2000), 2000);
-        // SubagentStop never arrived; a later event's scan no longer lists a1.
         let mut n = stop("unrelated", 60_000);
         n.agents = Some(vec![]);
         let u = t.apply(n, 60_000);
@@ -349,5 +453,60 @@ mod tests {
         assert_eq!(t.running_ids(late), vec!["w".to_string()]);
         t.refresh(vec![AgentInfo { id: "ghost".into(), desc: String::new(), mtime: late }]);
         assert_eq!(t.running_ids(late).len(), 1);
+    }
+
+    #[test]
+    fn agy_fully_idle_false_holds_agents_running_until_fully_idle() {
+        let t = AgentTracker::new();
+        let u = t.apply(agy_ev(EventKind::SessionStart, "p1", 100), 100);
+        assert_eq!((u.state, u.notice), (TrackedState::Idle, None));
+        assert_eq!(t.main_session(), "p1");
+
+        assert_eq!(t.apply(agy_ev(EventKind::Working, "p1", 200), 200).state, TrackedState::Working);
+
+        let u = t.apply(HookEvent { fully_idle: Some(false), ..agy_ev(EventKind::Idle, "p1", 300) }, 300);
+        assert_eq!((u.state, u.notice), (TrackedState::AgentsRunning, None));
+
+        // Background task wakes up parent, then finishes cleanly.
+        assert_eq!(t.apply(agy_ev(EventKind::Working, "p1", 400), 400).state, TrackedState::Working);
+        let u = t.apply(HookEvent { fully_idle: Some(true), ..agy_ev(EventKind::Idle, "p1", 500) }, 500);
+        assert_eq!((u.state, u.notice), (TrackedState::Idle, Some(Notice::Done)));
+    }
+
+    #[test]
+    fn agy_other_conversation_while_busy_never_clobbers_main_session_even_after_long_delay() {
+        let t = AgentTracker::new();
+        t.apply(agy_ev(EventKind::Working, "parent", 1_000), 1_000);
+
+        // Child subagent starts 2 minutes later (no 60s window cliff!) and finishes before parent.
+        let u = t.apply(agy_ev(EventKind::Working, "sub-1", 121_000), 121_000);
+        assert_eq!((u.state, t.main_session().as_str()), (TrackedState::Working, "parent"));
+
+        let u = t.apply(HookEvent { fully_idle: Some(true), ..agy_ev(EventKind::Idle, "sub-1", 125_000) }, 125_000);
+        assert_eq!((u.state, u.notice, t.main_session().as_str()), (TrackedState::Working, None, "parent"));
+
+        // Parent finishes -> Idle + Done
+        let u = t.apply(HookEvent { fully_idle: Some(true), ..agy_ev(EventKind::Idle, "parent", 130_000) }, 130_000);
+        assert_eq!((u.state, u.notice, t.main_session().as_str()), (TrackedState::Idle, Some(Notice::Done), "parent"));
+
+        // Once parent is Idle, switching to a new conversation works normally.
+        let u = t.apply(agy_ev(EventKind::SessionStart, "conv-2", 140_000), 140_000);
+        assert_eq!((u.state, t.main_session().as_str()), (TrackedState::Idle, "conv-2"));
+    }
+
+    #[test]
+    fn agy_user_canceled_and_reset_idle_clear_working_silently() {
+        let t = AgentTracker::new();
+        t.apply(agy_ev(EventKind::Working, "p1", 1000), 1000);
+        let u = t.apply(
+            HookEvent { fully_idle: Some(true), termination_reason: Some("USER_CANCELED".into()), ..agy_ev(EventKind::Idle, "p1", 1500) },
+            1500,
+        );
+        assert_eq!((u.state, u.notice), (TrackedState::Idle, None));
+
+        t.apply(agy_ev(EventKind::Working, "p1", 2000), 2000);
+        let u = t.reset_idle(4000).unwrap();
+        assert_eq!((u.state, u.notice), (TrackedState::Idle, None));
+        assert_eq!(t.reset_idle(5000), None);
     }
 }

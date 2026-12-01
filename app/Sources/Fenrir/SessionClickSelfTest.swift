@@ -34,8 +34,8 @@ enum SessionClickSelfTest {
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         func ev(_ kind: EventKind, _ s: SessionItem, id: String? = nil, agents: [AgentInfo]? = nil, title: String? = nil) {
-            model.handle(HookEvent(kind: kind, cwd: p.path, claudeSession: "seed-\(s.id)", fenrirSession: s.id, projectId: p.id, message: nil,
-                                   tsMs: Int64(Date().timeIntervalSince1970 * 1000), agentId: id, agentType: id == nil ? nil : "worker", agents: agents, title: title, prompt: nil, ordinal: nil, tmuxSession: nil))
+            model.handle(HookEvent(agent: .claude, kind: kind, cwd: p.path, claudeSession: "seed-\(s.id)", fenrirSession: s.id, projectId: p.id, message: nil,
+                                   tsMs: Int64(Date().timeIntervalSince1970 * 1000), agentId: id, agentType: id == nil ? nil : "worker", agents: agents, title: title, prompt: nil, ordinal: nil, tmuxSession: nil, transcriptPath: nil, fullyIdle: nil, terminationReason: nil))
         }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let scan = [AgentInfo(id: "a1", desc: "sleep probe", mtime: now)]

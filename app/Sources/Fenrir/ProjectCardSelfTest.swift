@@ -53,18 +53,25 @@ enum ProjectCardSelfTest {
 
         let tabsBefore = model.tabs.count
         let sessionsBefore = model.sessions.count
-        check("cmd+T handled", command("t", expecting: "New Session") { if let p = model.activeProject { model.newSession(in: p) } })
+        check("cmd+N handled", command("n", expecting: "New Session") { if let p = model.activeProject { model.newSession(in: p) } })
         await SelfTest.pause(1)
-        check("cmd+T adds a session to the current project", model.sessions(of: gamma).count == 2 && model.sessions.count == sessionsBefore + 1
+        check("cmd+N adds a session to the current project", model.sessions(of: gamma).count == 2 && model.sessions.count == sessionsBefore + 1
               && model.selectedSession?.projectID == gamma.id && model.tabs.count == tabsBefore,
               "gamma sessions=\(model.sessions(of: gamma).count) tabs=\(model.tabs.count)")
-        check("cmd+T again", command("t", expecting: "New Session") { if let p = model.activeProject { model.newSession(in: p) } })
+        check("cmd+T opens a terminal inside the same session", command("t", expecting: "New Terminal") { model.newTerminalInActiveSession() })
+        await SelfTest.pause(1)
+        let curSession = model.selectedSession
+        check("cmd+T does not add a new session, adds an extra terminal", model.sessions(of: gamma).count == 2 && curSession?.extraTerminals.count == 1 && curSession?.activeTerminalID == curSession?.extraTerminals.first?.id,
+              "gamma sessions=\(model.sessions(of: gamma).count) extra=\(curSession?.extraTerminals.count ?? -1)")
+        if let s = curSession, let extraID = s.extraTerminals.first?.id { model.closeTerminal(extraID, in: s) }
+        check("closing extra terminal returns to primary", curSession?.extraTerminals.isEmpty == true && curSession?.activeTerminalID == curSession?.id)
+        check("cmd+N again", command("n", expecting: "New Session") { if let p = model.activeProject { model.newSession(in: p) } })
         await SelfTest.pause(1)
         check("gamma has 3 sessions", model.sessions(of: gamma).count == 3)
 
         func ev(_ kind: EventKind, _ s: SessionItem, _ p: Project, msg: String? = nil, id: String? = nil, agents: [AgentInfo]? = nil, title: String? = nil, prompt: String? = nil) {
-            model.handle(HookEvent(kind: kind, cwd: p.path, claudeSession: "seed-\(s.id)", fenrirSession: s.id, projectId: p.id, message: msg,
-                                   tsMs: Int64(Date().timeIntervalSince1970 * 1000), agentId: id, agentType: id == nil ? nil : "worker", agents: agents, title: title, prompt: prompt, ordinal: nil, tmuxSession: nil))
+            model.handle(HookEvent(agent: .claude, kind: kind, cwd: p.path, claudeSession: "seed-\(s.id)", fenrirSession: s.id, projectId: p.id, message: msg,
+                                   tsMs: Int64(Date().timeIntervalSince1970 * 1000), agentId: id, agentType: id == nil ? nil : "worker", agents: agents, title: title, prompt: prompt, ordinal: nil, tmuxSession: nil, transcriptPath: nil, fullyIdle: nil, terminationReason: nil))
         }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let ns = model.sessions(of: gamma)
@@ -92,9 +99,9 @@ enum ProjectCardSelfTest {
         _ = fenrir
 
         let beforeNew = model.tabs.count
-        check("cmd+N handled", command("n", expecting: "New Tab") { model.newTab() })
+        model.newTab()
         await SelfTest.pause(1)
-        check("cmd+N opens a new tab on the landing zone", model.tabs.count == beforeNew + 1 && model.activeMachine == nil && model.activeTabID == model.tabs.last?.id,
+        check("new machine tab opens on the landing zone", model.tabs.count == beforeNew + 1 && model.activeMachine == nil && model.activeTabID == model.tabs.last?.id,
               "tabs=\(model.tabs.count) landing=\(model.activeMachine == nil)")
         Screenshots.snapshot(dir + "/new-tab-landing.png")
         SelfTest.log(failed == 0 ? "ALL PASS" : "\(failed) FAILED")

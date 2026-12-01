@@ -51,7 +51,7 @@ private struct RemoteHooks: View {
             if let s = status[host] { Text(s).font(.system(size: 11)).foregroundStyle(.secondary).textSelection(.enabled) }
         }
         if !hosts.isEmpty {
-            Text("Install copies the hook script to ~/.fenrir on the host and adds it to ~/.claude/settings.json there, backed up first. Runs only when you press it.")
+            Text("Install copies the hook script to ~/.fenrir on the host and wires ~/.claude/settings.json and ~/.gemini/config/hooks.json there, backed up first. Runs only when you press it.")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
@@ -67,7 +67,12 @@ private struct RemoteHooks: View {
     }
 
     private func check(_ host: String) {
-        run(host) { core in try core.remoteHooksInstalled(host: host) ? "Hooks are installed" : "Hooks are not installed" }
+        run(host) { core in
+            let st = try core.remoteHookStatus(host: host)
+            let claude = st.claude ? "wired" : "not installed"
+            let agy = st.agy ? "wired" : "not installed"
+            return "Claude Code: \(claude) · Antigravity CLI: \(agy)"
+        }
     }
 
     private func install(_ host: String) {
@@ -76,8 +81,12 @@ private struct RemoteHooks: View {
 }
 
 private struct HookStatus: View {
-    private var wired: Bool {
+    private var claudeWired: Bool {
         let p = NSHomeDirectory() + "/.claude/settings.json"
+        return ((try? String(contentsOfFile: p, encoding: .utf8)) ?? "").contains("fenrir-hook.cjs")
+    }
+    private var agyWired: Bool {
+        let p = NSHomeDirectory() + "/.gemini/config/hooks.json"
         return ((try? String(contentsOfFile: p, encoding: .utf8)) ?? "").contains("fenrir-hook.cjs")
     }
     private var installer: String {
@@ -86,11 +95,14 @@ private struct HookStatus: View {
     }
 
     var body: some View {
-        Label(wired ? "Claude Code hooks are wired" : "Claude Code hooks are not wired",
-              systemImage: wired ? "checkmark.circle.fill" : "exclamationmark.circle")
-            .foregroundStyle(wired ? Theme.idle : Theme.needsInput)
-        if !wired {
-            Text("Run this once in a terminal; it backs up ~/.claude/settings.json first.").font(.system(size: 11)).foregroundStyle(.secondary)
+        Label(claudeWired ? "Claude Code hooks are wired" : "Claude Code hooks are not wired",
+              systemImage: claudeWired ? "checkmark.circle.fill" : "exclamationmark.circle")
+            .foregroundStyle(claudeWired ? Theme.idle : Theme.needsInput)
+        Label(agyWired ? "Antigravity CLI hooks are wired" : "Antigravity CLI hooks are not wired",
+              systemImage: agyWired ? "checkmark.circle.fill" : "exclamationmark.circle")
+            .foregroundStyle(agyWired ? Theme.idle : Theme.needsInput)
+        if !claudeWired || !agyWired {
+            Text("Run this once in a terminal; it backs up ~/.claude/settings.json and ~/.gemini/config/hooks.json first.").font(.system(size: 11)).foregroundStyle(.secondary)
             HStack {
                 Text(installer).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                 Button("Copy") {

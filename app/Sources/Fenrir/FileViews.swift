@@ -113,13 +113,17 @@ struct FileView: View {
     }
 }
 
-/// The strip above the main area: the terminal plus one chip per open file.
+/// The strip above the main area: the session's terminal tab(s), a "+" button for ⌘T, plus one chip per open file.
 struct FileStrip: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
         HStack(spacing: Space.xs) {
-            chip(icon: "terminal", title: "Terminal", dirty: false, active: model.shownFileID == nil) { model.showTerminal() }
+            if let s = model.selectedSession {
+                SessionTerminalChips(session: s)
+            } else {
+                TerminalChip(title: "Terminal", active: model.shownFileID == nil, closable: false, onSelect: { model.showTerminal() }, onClose: {})
+            }
             ForEach(model.activeFiles) { d in
                 FileChip(doc: d, active: model.shownFileID == d.id)
             }
@@ -128,16 +132,88 @@ struct FileStrip: View {
         .padding(.horizontal, Space.s).frame(height: 30)
         .overlay(alignment: .bottom) { Divider() }
     }
+}
 
-    private func chip(icon: String, title: String, dirty: Bool, active: Bool, _ tap: @escaping () -> Void) -> some View {
+private struct SessionTerminalChips: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var session: SessionItem
+    @State private var plusHover = false
+
+    var body: some View {
+        TerminalChip(
+            title: "Terminal",
+            active: model.shownFileID == nil && session.activeTerminalID == session.id,
+            closable: false,
+            dotColor: session.heardFromHook || session.primaryState != .idle ? session.primaryState.color : nil,
+            onSelect: { model.selectTerminal(session.id, in: session) },
+            onClose: {}
+        )
+        ForEach(session.extraTerminals) { extra in
+            ExtraTerminalChip(
+                extra: extra,
+                active: model.shownFileID == nil && session.activeTerminalID == extra.id,
+                onSelect: { model.selectTerminal(extra.id, in: session) },
+                onClose: { model.requestCloseTerminal(extra.id, in: session) }
+            )
+        }
+        Button { model.newTerminal(in: session) } label: {
+            Image(systemName: "plus").font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.primary.opacity(0.65))
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(plusHover ? Color.primary.opacity(0.08) : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { plusHover = $0 }.help("New terminal in this session, ⌘T")
+    }
+}
+
+private struct ExtraTerminalChip: View {
+    @ObservedObject var extra: ExtraTerminal
+    let active: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        TerminalChip(
+            title: extra.title,
+            active: active,
+            closable: true,
+            dotColor: extra.heardFromHook || extra.state != .idle ? extra.state.color : nil,
+            onSelect: onSelect,
+            onClose: onClose
+        )
+    }
+}
+
+private struct TerminalChip: View {
+    let title: String
+    let active: Bool
+    let closable: Bool
+    var dotColor: Color? = nil
+    let onSelect: () -> Void
+    let onClose: () -> Void
+    @State private var hover = false
+
+    var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: icon).font(.system(size: 11))
-            Text(title).font(.system(size: 12, weight: active ? .semibold : .regular))
+            if let dotColor {
+                Circle().fill(dotColor).frame(width: 6, height: 6)
+            } else {
+                Image(systemName: "terminal").font(.system(size: 11))
+            }
+            Text(title).font(.system(size: 12, weight: active ? .semibold : .regular)).lineLimit(1)
+            if closable {
+                Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                    .buttonStyle(.plain).opacity(hover || active ? 0.7 : 0).frame(width: 14, height: 14)
+                    .help("Close terminal, ⌘W")
+            }
         }
         .padding(.horizontal, 10).padding(.vertical, 3)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? Color.accentColor.opacity(0.14) : .clear))
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(active ? Color.accentColor.opacity(0.14) : hover ? Color.primary.opacity(0.07) : .clear))
         .contentShape(Rectangle())
-        .onTapGesture(perform: tap)
+        .onTapGesture(perform: onSelect)
+        .onHover { hover = $0 }
     }
 }
 

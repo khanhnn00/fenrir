@@ -75,28 +75,27 @@ struct TerminalStack: NSViewRepresentable {
     }
 
     func updateNSView(_ container: NSView, context: Context) {
-        let sessions = model.sessions
-        let selected = model.selectedSessionID
+        let all = model.sessions.flatMap { s in s.allTerminals.map { (id: $0.id, view: $0.term.view) } }
+        let selectedTerminalID = model.selectedSession?.activeTerminal.id
         let dark = model.isDark
         let coordinator = context.coordinator
         DispatchQueue.main.async {
             container.layer?.backgroundColor = nil
-            for s in sessions {
-                let v = s.term.view
-                if v.superview !== container {
-                    container.addSubview(v)
+            for t in all {
+                if t.view.superview !== container {
+                    container.addSubview(t.view)
                 }
-                v.isHidden = s.id != selected
+                t.view.isHidden = t.id != selectedTerminalID
             }
-            for sub in container.subviews where !sessions.contains(where: { $0.term.view === sub }) {
+            for sub in container.subviews where !all.contains(where: { $0.view === sub }) {
                 sub.removeFromSuperview()
             }
             _ = dark
-            // Focus follows a change of the shown session only; every other update (poller ticks, typing in
+            // Focus follows a change of the shown terminal only; every other update (poller ticks, typing in
             // the Find field) must leave the first responder alone or it steals the field's keystrokes.
-            let showing = model.showSftp || model.shownFileID != nil ? nil : selected
-            if let s = sessions.first(where: { $0.id == showing }), coordinator.focusedFor != showing {
-                container.window?.makeFirstResponder(s.term.view)
+            let showing = model.showMeetings || model.showSftp || model.shownFileID != nil ? nil : selectedTerminalID
+            if let t = all.first(where: { $0.id == showing }), coordinator.focusedFor != showing {
+                container.window?.makeFirstResponder(t.view)
             }
             coordinator.focusedFor = showing
         }

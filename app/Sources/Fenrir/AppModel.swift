@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 @preconcurrency import SwiftTerm
 
-enum PanelTab: String, CaseIterable { case files = "Files", context = "Context", ports = "Ports" }
+enum PanelTab: String, CaseIterable { case files = "Files", context = "Context", ports = "Ports", settings = "Settings" }
 
 enum NavEntry: Identifiable {
     case session(SessionItem, Project)
@@ -163,7 +163,7 @@ final class AppModel: ObservableObject {
 
     /// Hands keyboard focus back to the selected terminal.
     func focusTerminal() {
-        DispatchQueue.main.async { [self] in if let v = selectedSession?.term.view { v.window?.makeFirstResponder(v) } }
+        DispatchQueue.main.async { [self] in if let v = selectedSession?.activeTerminal.view { v.window?.makeFirstResponder(v) } }
     }
 
     /// ⌘N: a tab showing the landing zone.
@@ -384,6 +384,7 @@ final class AppModel: ObservableObject {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty else { return }
         s.title = n
+        guard s.agentKind == .claude else { s.pendingName = nil; return }
         s.pendingName = n
         guard let sid = s.claudeSession, let cwd = s.claudeCwd else { return }
         let core = self.core, host = s.host
@@ -425,39 +426,165 @@ final class AppModel: ObservableObject {
         if remote { term.tmuxName = saved?.tmux }
         do { try term.start() } catch { errorMessage = "\(error)"; return }
         let item = SessionItem(term: term, projectID: project.id, ordinal: ordinal, host: project.host)
+        item.agentKind = saved?.resolvedAgentKind ?? .claude
         item.claudeSession = saved?.claudeSession
         item.claudeCwd = saved?.claudeCwd
+        item.transcriptPath = saved?.transcriptPath
         item.tmuxSession = saved?.tmux
         item.title = saved?.title
-        // Remote terminals come back inside their tmux, agent still running; local ones resume claude.
-        if !remote, let saved, saved.resumeClaude, let c = saved.claudeSession {
-            try? core.writeSession(id: item.id, data: Data(SessionStore.resumeCommand(session: c, cwd: saved.claudeCwd).utf8))
+        // Remote terminals come back inside their tmux, agent still running; local ones resume their agent.
+        if !remote, let saved, saved.resumeClaude,
+           let cmd = SessionStore.resumeCommand(agent: saved.resolvedAgentKind, session: saved.claudeSession, cwd: saved.claudeCwd ?? project.path) {
+            try? core.writeSession(id: item.id, data: Data(cmd.utf8))
         }
         term.activityHandler = { [weak item] in item?.touch() }
         term.linkHandler = { [weak item] attempt in
-            guard let item, item.state != .exited else { return }
+            guard let item, item.primaryState != .exited else { return }
             if attempt > 0 {
-                if item.state != .reconnecting { item.stateBeforeDrop = item.state }
+                if item.primaryState != .reconnecting { item.stateBeforeDrop = item.primaryState }
                 item.reconnectAttempt = attempt
-                item.state = .reconnecting
+                item.primaryState = .reconnecting
                 item.lastMessage = "Connection lost, retrying"
-            } else if item.state == .reconnecting {
+                item.syncState()
+            } else if item.primaryState == .reconnecting {
                 item.reconnectAttempt = 0
-                item.state = item.stateBeforeDrop
+                item.primaryState = item.stateBeforeDrop
                 item.lastMessage = nil
+                item.syncState()
                 item.touch()
             }
         }
-        term.exitHandler = { [weak item] in item?.state = .exited; item?.lastMessage = nil; item?.touch() }
+        term.exitHandler = { [weak item] in
+            guard let item else { return }
+            item.primaryState = .exited
+            item.lastMessage = nil
+            item.syncState()
+            item.touch()
+        }
         sessions.append(item)
+        if let savedExtras = saved?.extraTerminals, !savedExtras.isEmpty {
+            for se in savedExtras { newTerminal(in: item, restoring: se, activate: false) }
+        }
         if saved == nil { select(sessionID: item.id) }
         log("session \(item.id) started for project \(project.id)")
+    }
+
+    /// ⌘T: opens an additional terminal tab beside the current terminal inside the same session.
+    func newTerminalInActiveSession() {
+        if let s = selectedSession { newTerminal(in: s) }
+        else if let p = activeProject { newSession(in: p) }
+    }
+
+    func newTerminal(in session: SessionItem, restoring saved: SavedExtraTerminal? = nil, activate: Bool = true) {
+        guard let project = projects.first(where: { $0.id == session.projectID }) else { return }
+        let idx = saved?.index ?? session.nextTerminalIndex
+        let ordinal = saved?.ordinal ?? (session.ordinal * 100 + idx)
+        let remote = project.host != nil
+        let term = TerminalSession(core: core, projectID: project.id, ordinal: ordinal, remote: remote)
+        Theme.apply(to: term.view, dark: isDark)
+        if !remote, let text = saved?.scrollback, !text.isEmpty {
+            term.view.feed(text: text.replacingOccurrences(of: "\n", with: "\r\n") + "\r\n\u{1b}[2m-- restored --\u{1b}[0m\r\n")
+        }
+        if remote { term.tmuxName = saved?.tmux }
+        do { try term.start() } catch { errorMessage = "\(error)"; return }
+        let extra = ExtraTerminal(term: term, index: idx, ordinal: ordinal, host: project.host)
+        extra.agentKind = saved?.resolvedAgentKind ?? .claude
+        extra.claudeSession = saved?.claudeSession
+        extra.claudeCwd = saved?.claudeCwd
+        extra.transcriptPath = saved?.transcriptPath
+        extra.tmuxSession = saved?.tmux
+        if !remote, let saved, saved.resumeClaude,
+           let cmd = SessionStore.resumeCommand(agent: saved.resolvedAgentKind, session: saved.claudeSession, cwd: saved.claudeCwd ?? project.path) {
+            try? core.writeSession(id: extra.id, data: Data(cmd.utf8))
+        }
+        term.activityHandler = { [weak session] in session?.touch() }
+        term.linkHandler = { [weak session, weak extra] attempt in
+            guard let session, let extra, extra.state != .exited else { return }
+            if attempt > 0 {
+                if extra.state != .reconnecting { extra.stateBeforeDrop = extra.state }
+                extra.reconnectAttempt = attempt
+                extra.state = .reconnecting
+                extra.lastMessage = "Connection lost, retrying"
+                session.syncState()
+            } else if extra.state == .reconnecting {
+                extra.reconnectAttempt = 0
+                extra.state = extra.stateBeforeDrop
+                extra.lastMessage = nil
+                session.syncState()
+                session.touch()
+            }
+        }
+        term.exitHandler = { [weak session, weak extra] in
+            guard let session, let extra else { return }
+            extra.state = .exited
+            extra.lastMessage = nil
+            session.syncState()
+            session.touch()
+        }
+        objectWillChange.send()
+        session.extraTerminals.append(extra)
+        if activate {
+            session.activeTerminalID = extra.id
+            tabs[activeIndex].shownFile = nil
+            showMeetings = false
+            showSftp = false
+            saveSessions()
+            focusTerminal()
+        }
+        log("extra terminal \(extra.id) (#\(idx), ord=\(ordinal)) started in session \(session.id)")
+    }
+
+    func selectTerminal(_ termID: Int64, in session: SessionItem) {
+        objectWillChange.send()
+        session.activeTerminalID = termID
+        tabs[activeIndex].shownFile = nil
+        showMeetings = false
+        showSftp = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { session.activeTerminal.syncSize() }
+        focusTerminal()
+    }
+
+    /// Closes an extra terminal, confirming first when an agent is still working in it.
+    func requestCloseTerminal(_ termID: Int64, in session: SessionItem) {
+        guard let extra = session.extraTerminals.first(where: { $0.id == termID }) else { return }
+        if extra.state == .working || extra.state == .agentsRunning {
+            let agentName = extra.agentKind == .agy ? "Antigravity" : "Claude"
+            let alert = NSAlert()
+            alert.messageText = "Close \(extra.title)?"
+            alert.informativeText = "\(agentName) is still working in this terminal. Closing it ends the terminal."
+            alert.addButton(withTitle: "Close Terminal")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        closeTerminal(termID, in: session)
+    }
+
+    func closeTerminal(_ termID: Int64, in session: SessionItem) {
+        guard let i = session.extraTerminals.firstIndex(where: { $0.id == termID }) else { return }
+        let extra = session.extraTerminals[i]
+        extra.term.closed = true
+        core.closeSession(id: extra.id)
+        objectWillChange.send()
+        session.extraTerminals.remove(at: i)
+        if session.activeTerminalID == termID {
+            session.activeTerminalID = i > 0 ? session.extraTerminals[i - 1].id : (session.extraTerminals.first?.id ?? session.id)
+        }
+        session.syncState()
+        saveSessions()
+        focusTerminal()
+    }
+
+    /// Inserts text (such as `/skill-name `) into the active terminal and focuses it.
+    func insertIntoActiveTerminal(_ text: String) {
+        guard let s = selectedSession else { return }
+        try? core.writeSession(id: s.activeTerminal.id, data: Data(text.utf8))
+        showTerminal()
     }
 
     /// Pastes dropped files into the terminal as paths, the way Terminal does, so an agent such as
     /// Claude Code attaches images. For a remote terminal the files are uploaded to /tmp/fenrir-drops first.
     func drop(_ urls: [URL], into view: TerminalView) {
-        guard let s = sessions.first(where: { $0.term.view === view }) else { return }
+        guard let s = sessions.first(where: { $0.allTerminals.contains { $0.term.view === view } }) else { return }
         guard let host = s.host else { return paste(urls.map(\.path), into: view) }
         let core = self.core
         Task {
@@ -492,12 +619,13 @@ final class AppModel: ObservableObject {
         view.send(data: ArraySlice(Array(wrapped.utf8)))
     }
 
-    /// Closes the session after a confirmation when Claude is still busy in it.
+    /// Closes the session after a confirmation when an agent is still busy in it.
     func requestClose(_ s: SessionItem) {
         if s.state == .working || s.state == .agentsRunning {
+            let agentName = s.agentKind == .agy ? "Antigravity" : "Claude"
             let alert = NSAlert()
             alert.messageText = "Close \(s.displayTitle)?"
-            alert.informativeText = "Claude is still working in this session. Closing it ends the terminal."
+            alert.informativeText = "\(agentName) is still working in this session. Closing it ends the terminal."
             alert.addButton(withTitle: "Close Session")
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -514,6 +642,10 @@ final class AppModel: ObservableObject {
         let successor = rest.isEmpty ? nil : rest[min(at, rest.count - 1)]
         s.term.closed = true
         core.closeSession(id: s.id)
+        for extra in s.extraTerminals {
+            extra.term.closed = true
+            core.closeSession(id: extra.id)
+        }
         sessions.removeAll { $0.id == s.id }
         saveSessions()
         for i in tabs.indices where tabs[i].selectedSessionID == s.id {
@@ -566,16 +698,56 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func applyTheme() { for s in sessions { Theme.apply(to: s.term.view, dark: isDark) } }
+    func applyTheme() { for s in sessions { for t in s.allTerminals { Theme.apply(to: t.term.view, dark: isDark) } } }
 
     // MARK: hook events
     func pollEvents() {
         checkShownFile()
         for e in core.pollEvents() { handle(e) }
         // Subagents that went silent age out without any event.
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        for s in sessions where s.state != .exited {
-            if let u = s.tracker.tick(nowMs: now) { show(u, on: s, message: nil) }
+        let nowDate = Date()
+        let now = Int64(nowDate.timeIntervalSince1970 * 1000)
+        for s in sessions {
+            if s.primaryState != .exited, let u = s.tracker.tick(nowMs: now) { show(u, on: s, message: nil) }
+            for extra in s.extraTerminals where extra.state != .exited {
+                if let u = extra.tracker.tick(nowMs: now) { show(u, on: extra, in: s, message: nil) }
+            }
+        }
+        // Watchdog for local terminals: if an agent exited abruptly (Ctrl+C, /exit, kill) without
+        // firing Stop and that terminal has been back at the shell prompt for 2 s, reset it cleanly to Idle.
+        for s in sessions where s.host == nil {
+            if s.primaryState != .exited {
+                let busy = s.primaryState == .working || s.primaryState == .agentsRunning || s.primaryState == .needsInput
+                if busy && s.term.isAtShellPrompt() {
+                    if let since = s.shellPromptSince {
+                        if nowDate.timeIntervalSince(since) >= 2.0 {
+                            s.shellPromptSince = nil
+                            s.settleToken = nil
+                            if let u = s.tracker.resetIdle(nowMs: now) { show(u, on: s, message: nil) }
+                        }
+                    } else {
+                        s.shellPromptSince = nowDate
+                    }
+                } else {
+                    s.shellPromptSince = nil
+                }
+            }
+            for extra in s.extraTerminals where extra.state != .exited {
+                let busy = extra.state == .working || extra.state == .agentsRunning || extra.state == .needsInput
+                if busy && extra.term.isAtShellPrompt() {
+                    if let since = extra.shellPromptSince {
+                        if nowDate.timeIntervalSince(since) >= 2.0 {
+                            extra.shellPromptSince = nil
+                            extra.settleToken = nil
+                            if let u = extra.tracker.resetIdle(nowMs: now) { show(u, on: extra, in: s, message: nil) }
+                        }
+                    } else {
+                        extra.shellPromptSince = nowDate
+                    }
+                } else {
+                    extra.shellPromptSince = nil
+                }
+            }
         }
         pollAgentTranscripts(now: now)
         pollTmuxAttachments()
@@ -593,10 +765,17 @@ final class AppModel: ObservableObject {
             Task {
                 guard let list = try? await Task.detached(operation: { try core.remoteTmuxAttachments(host: host) }).value else { return }
                 // A terminal whose link is down is missing from the host's list; keep its tmux until it is back.
-                for s in sessions where s.host == host && s.state != .reconnecting {
-                    guard let name = list.first(where: { $0.fenrirSession == s.id })?.name else { continue }
-                    s.tmuxSession = name
-                    core.setSessionTmux(id: s.id, tmux: name)
+                for s in sessions where s.host == host {
+                    if s.primaryState != .reconnecting, let name = list.first(where: { $0.fenrirSession == s.id })?.name {
+                        s.tmuxSession = name
+                        core.setSessionTmux(id: s.id, tmux: name)
+                    }
+                    for extra in s.extraTerminals where extra.state != .reconnecting {
+                        if let name = list.first(where: { $0.fenrirSession == extra.id })?.name {
+                            extra.tmuxSession = name
+                            core.setSessionTmux(id: extra.id, tmux: name)
+                        }
+                    }
                 }
             }
         }
@@ -610,51 +789,104 @@ final class AppModel: ObservableObject {
         guard Date().timeIntervalSince(lastAgentPoll) >= 30 else { return }
         lastAgentPoll = Date()
         let core = self.core
-        for s in sessions where s.state != .exited {
-            let ids = s.tracker.runningIds(nowMs: now)
-            guard !ids.isEmpty, let sid = s.claudeSession, let cwd = s.claudeCwd else { continue }
-            let host = s.host, tracker = s.tracker
+        func pollOne(host: String?, agentKind: AgentKind, state: AgentState, sid: String?, cwd: String?, tp: String?, tracker: AgentTracker) {
+            if agentKind == .agy {
+                guard state == .agentsRunning, let tp, let sid, let cwd else { return }
+                Task.detached {
+                    if let mtime = core.transcriptMtime(host: host, cwd: cwd, claudeSession: sid, transcriptPath: tp) {
+                        tracker.touchBg(mtimeMs: mtime)
+                    }
+                }
+                return
+            }
+            let ids = tracker.runningIds(nowMs: now)
+            guard !ids.isEmpty, let sid, let cwd else { return }
             Task.detached {
                 let scan = core.agentMtimes(host: host, cwd: cwd, claudeSession: sid, ids: ids)
                 if !scan.isEmpty { tracker.refresh(scan: scan) }
             }
         }
+        for s in sessions {
+            if s.primaryState != .exited {
+                pollOne(host: s.host, agentKind: s.agentKind, state: s.primaryState, sid: s.claudeSession, cwd: s.claudeCwd, tp: s.transcriptPath, tracker: s.tracker)
+            }
+            for extra in s.extraTerminals where extra.state != .exited {
+                pollOne(host: extra.host, agentKind: extra.agentKind, state: extra.state, sid: extra.claudeSession, cwd: extra.claudeCwd, tp: extra.transcriptPath, tracker: extra.tracker)
+            }
+        }
     }
 
-    private func target(for e: HookEvent) -> SessionItem? {
-        // Exact match first: local sessions carry FENRIR_SESSION, remote ones the Fenrir tmux session name.
+    private func target(for e: HookEvent) -> (SessionItem, ExtraTerminal?)? {
+        // Exact match first: local terminals carry FENRIR_SESSION, remote ones their tmux session name.
         // Inside tmux FENRIR_SESSION is whatever the tmux server started with, possibly an old id: trust the tmux name.
         if let t = e.tmuxSession {
-            if let s = sessions.first(where: { $0.tmuxSession == t }) { return s }
-        } else if let id = e.fenrirSession, let s = sessions.first(where: { $0.id == id }) { return s }
+            for s in sessions {
+                if s.tmuxSession == t { return (s, nil) }
+                if let extra = s.extraTerminals.first(where: { $0.tmuxSession == t }) { return (s, extra) }
+            }
+        } else if let id = e.fenrirSession {
+            for s in sessions {
+                if s.id == id { return (s, nil) }
+                if let extra = s.extraTerminals.first(where: { $0.id == id }) { return (s, extra) }
+            }
+        }
         guard let pid = e.projectId else { return nil }
-        if let o = e.ordinal, let s = sessions.first(where: { $0.projectID == pid && UInt32($0.ordinal) == o }) { return s }
-        // Otherwise only a session already known to run this Claude conversation; never guess, or events land on the wrong row.
+        if let o = e.ordinal {
+            for s in sessions where s.projectID == pid {
+                if UInt32(s.ordinal) == o { return (s, nil) }
+                if let extra = s.extraTerminals.first(where: { UInt32($0.ordinal) == o }) { return (s, extra) }
+            }
+        }
+        // Otherwise only a terminal already known to run this conversation; never guess, or events land on the wrong terminal.
         guard !e.claudeSession.isEmpty else { return nil }
-        return sessions.first { $0.projectID == pid && $0.claudeSession == e.claudeSession }
+        for s in sessions where s.projectID == pid {
+            if s.claudeSession == e.claudeSession { return (s, nil) }
+            if let extra = s.extraTerminals.first(where: { $0.claudeSession == e.claudeSession }) { return (s, extra) }
+        }
+        return nil
     }
 
     func handle(_ e: HookEvent) {
-        guard let s = target(for: e), s.state != .exited else { return }
+        guard let (s, extra) = target(for: e) else { return }
+        if let extra {
+            handleExtra(e, on: extra, in: s)
+            return
+        }
+        guard s.primaryState != .exited else { return }
         s.heardFromHook = true
-        if !e.claudeSession.isEmpty { s.claudeSession = e.claudeSession; s.claudeCwd = e.cwd }
-        if let n = s.pendingName {
-            if !e.claudeSession.isEmpty, let cwd = s.claudeCwd, (try? core.renameClaudeSession(host: s.host, cwd: cwd, claudeSession: e.claudeSession, name: n)) == true { s.pendingName = nil }
-        } else if let t = e.title { s.title = t } else if s.title == nil, let p = e.prompt { s.title = p }
-        log("event \(e.kind) -> session \(s.id) (project \(s.projectID))")
-        let at = Date(timeIntervalSince1970: Double(e.tsMs) / 1000)
-        s.touch(at)
+        s.shellPromptSince = nil
         s.settleToken = nil
         let u = s.tracker.apply(e: e, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
-        // A stop hook can make claude carry on after Stop fired. Show "done" only once the transcript
-        // has stayed unwritten for 10 s after the Stop; until then the card keeps its state.
-        guard u.notice == .done, let sid = s.claudeSession, let cwd = s.claudeCwd else { return show(u, on: s, message: e.message) }
+        let mainSid = s.tracker.mainSession()
+        let isMain = mainSid.isEmpty || e.claudeSession.isEmpty || e.claudeSession == mainSid
+        if isMain {
+            s.agentKind = e.agent
+            if !mainSid.isEmpty { s.claudeSession = mainSid; s.claudeCwd = e.cwd }
+            if let tp = e.transcriptPath { s.transcriptPath = tp }
+            if let n = s.pendingName {
+                if s.agentKind == .claude, !mainSid.isEmpty, let cwd = s.claudeCwd,
+                   (try? core.renameClaudeSession(host: s.host, cwd: cwd, claudeSession: mainSid, name: n)) == true {
+                    s.pendingName = nil
+                } else if s.agentKind == .agy {
+                    s.pendingName = nil
+                }
+            } else if let t = e.title { s.title = t } else if s.title == nil, let p = e.prompt { s.title = p }
+        }
+        log("event \(e.agent).\(e.kind) -> session \(s.id) (project \(s.projectID))")
+        let at = Date(timeIntervalSince1970: Double(e.tsMs) / 1000)
+        s.touch(at)
+        // Claude Code stop hooks can make claude carry on after Stop without firing UserPromptSubmit,
+        // so wait 10 s on Claude transcripts. Antigravity fires PreInvocation on every continuation,
+        // so its Stop event reflects the true idle state immediately.
+        guard e.agent == .claude, u.notice == .done, let sid = s.claudeSession, let cwd = s.claudeCwd else {
+            return show(u, on: s, message: e.message)
+        }
         let token = UUID()
         s.settleToken = token
-        let core = self.core, host = s.host, stopMs = e.tsMs, message = e.message
+        let core = self.core, host = s.host, stopMs = e.tsMs, message = e.message, tp = s.transcriptPath
         Task {
             try? await Task.sleep(nanoseconds: 10_000_000_000)
-            let written = await Task.detached { core.transcriptMtime(host: host, cwd: cwd, claudeSession: sid) }.value
+            let written = await Task.detached { core.transcriptMtime(host: host, cwd: cwd, claudeSession: sid, transcriptPath: tp) }.value
             guard s.settleToken == token else { return }
             s.settleToken = nil
             if let written, written > stopMs + 2_000 { return }
@@ -662,31 +894,100 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Puts a tracker update on the card and raises the bell for its notice.
+    private func handleExtra(_ e: HookEvent, on extra: ExtraTerminal, in s: SessionItem) {
+        guard extra.state != .exited else { return }
+        extra.heardFromHook = true
+        extra.shellPromptSince = nil
+        extra.settleToken = nil
+        let u = extra.tracker.apply(e: e, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let mainSid = extra.tracker.mainSession()
+        let isMain = mainSid.isEmpty || e.claudeSession.isEmpty || e.claudeSession == mainSid
+        if isMain {
+            extra.agentKind = e.agent
+            if !mainSid.isEmpty { extra.claudeSession = mainSid; extra.claudeCwd = e.cwd }
+            if let tp = e.transcriptPath { extra.transcriptPath = tp }
+        }
+        log("event \(e.agent).\(e.kind) -> extra terminal \(extra.id) of session \(s.id)")
+        let at = Date(timeIntervalSince1970: Double(e.tsMs) / 1000)
+        s.touch(at)
+        guard e.agent == .claude, u.notice == .done, let sid = extra.claudeSession, let cwd = extra.claudeCwd else {
+            return show(u, on: extra, in: s, message: e.message)
+        }
+        let token = UUID()
+        extra.settleToken = token
+        let core = self.core, host = extra.host, stopMs = e.tsMs, message = e.message, tp = extra.transcriptPath
+        Task {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            let written = await Task.detached { core.transcriptMtime(host: host, cwd: cwd, claudeSession: sid, transcriptPath: tp) }.value
+            guard extra.settleToken == token else { return }
+            extra.settleToken = nil
+            if let written, written > stopMs + 2_000 { return }
+            show(u, on: extra, in: s, message: message)
+        }
+    }
+
+    /// Puts a primary-terminal tracker update on the card and raises the bell for its notice.
     private func show(_ u: Update, on s: SessionItem, message: String?) {
         s.agents = s.tracker.agents(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
         switch u.state {
         case .working:
-            s.state = .working
+            s.primaryState = .working
             s.lastMessage = nil
         case .idle:
-            s.state = .idle
+            s.primaryState = .idle
             if let n = u.notice { s.lastMessage = n == .agentsDone ? "Agents finished, idle" : "Finished, idle" }
+            else if let message { s.lastMessage = message }
+            else { s.lastMessage = nil }
         case .needsInput:
-            s.state = .needsInput
+            s.primaryState = .needsInput
             if u.notice != nil { s.lastMessage = message ?? "Needs your input" }
         case .agentsRunning:
-            s.state = .agentsRunning
-            s.lastMessage = "Agents running: \(u.agents)" + (u.firstAgent.map { ", \($0)" } ?? "")
+            s.primaryState = .agentsRunning
+            s.lastMessage = u.agents > 0
+                ? "Agents running: \(u.agents)" + (u.firstAgent.map { ", \($0)" } ?? "")
+                : "Background tasks running"
         }
+        s.syncState()
         guard u.notice != nil else { return }
         s.touch()
-        let viewing = s.id == selectedSessionID && !showMeetings && !showSftp && NSApp.isActive
+        let viewing = s.id == selectedSessionID && s.activeTerminalID == s.id && !showMeetings && !showSftp && shownFileID == nil && NSApp.isActive
         guard !viewing else { return }
         s.unread += 1
         NSApp.dockTile.badgeLabel = "\(totalUnread)"
         let name = projects.first { $0.id == s.projectID }?.name ?? "Project"
         Notifier.shared.post(title: name, body: s.lastMessage ?? "", sessionID: s.id)
+    }
+
+    /// Puts an extra-terminal tracker update on its chip + updates the session's aggregate row state.
+    private func show(_ u: Update, on extra: ExtraTerminal, in s: SessionItem, message: String?) {
+        extra.agents = extra.tracker.agents(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        switch u.state {
+        case .working:
+            extra.state = .working
+            extra.lastMessage = nil
+        case .idle:
+            extra.state = .idle
+            if let n = u.notice { extra.lastMessage = n == .agentsDone ? "Agents finished, idle" : "Finished, idle" }
+            else if let message { extra.lastMessage = message }
+            else { extra.lastMessage = nil }
+        case .needsInput:
+            extra.state = .needsInput
+            if u.notice != nil { extra.lastMessage = message ?? "Needs your input" }
+        case .agentsRunning:
+            extra.state = .agentsRunning
+            extra.lastMessage = u.agents > 0
+                ? "Agents running: \(u.agents)" + (u.firstAgent.map { ", \($0)" } ?? "")
+                : "Background tasks running"
+        }
+        s.syncState()
+        guard u.notice != nil else { return }
+        s.touch()
+        let viewing = s.id == selectedSessionID && s.activeTerminalID == extra.id && !showMeetings && !showSftp && shownFileID == nil && NSApp.isActive
+        guard !viewing else { return }
+        s.unread += 1
+        NSApp.dockTile.badgeLabel = "\(totalUnread)"
+        let name = projects.first { $0.id == s.projectID }?.name ?? "Project"
+        Notifier.shared.post(title: "\(name) · \(extra.title)", body: extra.lastMessage ?? "", sessionID: s.id)
     }
 
     // MARK: meetings

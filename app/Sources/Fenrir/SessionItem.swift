@@ -31,6 +31,59 @@ enum AgentState {
     }
 }
 
+/// An additional terminal opened inside the same session via ⌘T, with its own isolated agent
+/// tracker, conversation ID, remote tmux name, and restore state so it never collides with the primary terminal.
+@MainActor
+final class ExtraTerminal: ObservableObject, Identifiable {
+    let id: Int64
+    let index: Int
+    let ordinal: Int
+    let host: String?
+    let term: TerminalSession
+    @Published var state: AgentState = .idle
+    @Published var reconnectAttempt = 0
+    @Published var lastMessage: String?
+    @Published var heardFromHook = false
+    @Published var agents: [AgentInfo] = []
+    var stateBeforeDrop: AgentState = .idle
+    let tracker = AgentTracker()
+    var claudeSession: String?
+    var claudeCwd: String?
+    var agentKind: AgentKind = .claude
+    var transcriptPath: String?
+    var tmuxSession: String?
+    var settleToken: UUID?
+    var shellPromptSince: Date?
+    private var scrollback = ""
+
+    init(term: TerminalSession, index: Int, ordinal: Int, host: String?) {
+        self.id = term.id
+        self.term = term
+        self.index = index
+        self.ordinal = ordinal
+        self.host = host
+    }
+
+    var title: String { "Terminal \(index)" }
+
+    func snapshot() -> SavedExtraTerminal {
+        let view = term.view
+        if term.takeDirty() {
+            let lines = String(decoding: view.getTerminal().getBufferAsData(kind: .normal), as: UTF8.self)
+                .split(separator: "\n", omittingEmptySubsequences: false)
+            var kept = lines.suffix(5000)
+            while kept.last?.isEmpty == true { kept.removeLast() }
+            scrollback = kept.joined(separator: "\n")
+        }
+        let liveAgent = tmuxSession == nil && host == nil ? term.foregroundAgent() : nil
+        let effectiveAgent = liveAgent ?? agentKind
+        let resume = tmuxSession == nil && (liveAgent != nil || (claudeSession != nil && view.isAlternateScreen))
+        return SavedExtraTerminal(index: index, ordinal: ordinal, claudeSession: claudeSession, claudeCwd: claudeCwd,
+                                  resumeClaude: resume, tmux: tmuxSession, scrollback: scrollback,
+                                  agentKind: effectiveAgent == .agy ? "agy" : "claude", transcriptPath: transcriptPath)
+    }
+}
+
 /// One terminal tab of a project, with the agent state shown in the nav.
 @MainActor
 final class SessionItem: ObservableObject, Identifiable {
@@ -40,7 +93,14 @@ final class SessionItem: ObservableObject, Identifiable {
     /// SSH alias for Organization sessions, `nil` for local ones.
     let host: String?
     let term: TerminalSession
+    /// Extra terminals opened beside the primary terminal inside this session (⌘T).
+    @Published var extraTerminals: [ExtraTerminal] = []
+    /// Currently visible terminal inside this session (defaults to `id`, the primary terminal).
+    @Published var activeTerminalID: Int64
+    /// Aggregate state shown on the sidebar row (primary terminal, or highest-priority state across primary + extras).
     @Published var state: AgentState = .idle
+    /// State of the primary terminal alone (kept separate from extra terminals' trackers).
+    @Published var primaryState: AgentState = .idle
     /// Remote: current reconnect attempt while the ssh link is down, 0 once it is up.
     @Published var reconnectAttempt = 0
     @Published var unread = 0
@@ -63,13 +123,42 @@ final class SessionItem: ObservableObject, Identifiable {
 
     init(term: TerminalSession, projectID: Int64, ordinal: Int, host: String?) {
         self.id = term.id
+        self.activeTerminalID = term.id
         self.term = term
         self.projectID = projectID
         self.ordinal = ordinal
         self.host = host
     }
 
+    var nextTerminalIndex: Int { (extraTerminals.map(\.index).max() ?? 1) + 1 }
+    var activeExtra: ExtraTerminal? { extraTerminals.first { $0.id == activeTerminalID } }
+    var activeTerminal: TerminalSession { activeExtra?.term ?? term }
+    var activeTerminalTitle: String { activeExtra?.title ?? "Terminal" }
+    var activeAgentKind: AgentKind { activeExtra?.agentKind ?? agentKind }
+    var activeState: AgentState { activeExtra?.state ?? primaryState }
+    var activeHeardFromHook: Bool { activeExtra?.heardFromHook ?? heardFromHook }
+    var activeConversationID: String? { activeExtra?.claudeSession ?? claudeSession }
+    var allTerminals: [(id: Int64, title: String, term: TerminalSession, closable: Bool)] {
+        [(id, "Terminal", term, false)] + extraTerminals.map { ($0.id, $0.title, $0.term, true) }
+    }
+
+    /// Recomputes the sidebar row's aggregate state from the primary terminal and all extra terminals
+    /// without ever mixing their individual trackers or conversation IDs.
+    func syncState() {
+        guard !extraTerminals.isEmpty else {
+            state = primaryState
+            return
+        }
+        let all = [primaryState] + extraTerminals.map(\.state)
+        let order: [AgentState] = [.needsInput, .working, .agentsRunning, .reconnecting, .idle, .exited]
+        state = order.first { st in all.contains(st) } ?? primaryState
+    }
+
     var claudeSession: String?
+    var agentKind: AgentKind = .claude
+    var transcriptPath: String?
+    /// When a local busy session was first observed back at the shell prompt (for debounce reset to Idle).
+    var shellPromptSince: Date?
     /// Remote only: tmux session the user attached in this terminal, polled from the host.
     var tmuxSession: String?
     /// Set while a Stop waits to be confirmed; a newer event for the session replaces it.
@@ -93,10 +182,16 @@ final class SessionItem: ObservableObject, Identifiable {
             while kept.last?.isEmpty == true { kept.removeLast() }
             scrollback = kept.joined(separator: "\n")
         }
-        // Inside tmux the agent keeps running on the host and is attached again; otherwise claude is resumed.
-        resumeClaude = tmuxSession == nil && claudeSession != nil && view.isAlternateScreen
+        // Inside tmux the agent keeps running on the host and is attached again; otherwise resume local agent.
+        // Checking the PTY's foreground process catches TUIs even when they do not use the alternate screen.
+        let liveAgent = tmuxSession == nil && host == nil ? term.foregroundAgent() : nil
+        let effectiveAgent = liveAgent ?? agentKind
+        resumeClaude = tmuxSession == nil && (liveAgent != nil || (claudeSession != nil && view.isAlternateScreen))
+        let savedExtras = extraTerminals.isEmpty ? nil : extraTerminals.map { $0.snapshot() }
         return SavedSession(projectID: projectID, ordinal: ordinal, claudeSession: claudeSession, claudeCwd: claudeCwd,
-                            resumeClaude: resumeClaude, tmux: tmuxSession, scrollback: scrollback, title: title)
+                            resumeClaude: resumeClaude, tmux: tmuxSession, scrollback: scrollback, title: title,
+                            agentKind: effectiveAgent == .agy ? "agy" : "claude", transcriptPath: transcriptPath,
+                            extraTerminals: savedExtras)
     }
 }
 
@@ -157,6 +252,16 @@ final class TerminalSession: NSObject, TerminalViewDelegate, OutputListener, @un
         SizeLog.write("syncSize id=\(id) grid=\(t.cols)x\(t.rows) frame=\(view.frame.size) window=\(view.window != nil) superview=\(view.superview?.frame.size ?? .zero)")
         try? core.resizeSession(id: id, cols: cols - 1, rows: rows)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in try? core.resizeSession(id: id, cols: cols, rows: rows) }
+    }
+
+    func isAtShellPrompt() -> Bool {
+        guard id != 0, !closed, !remote else { return false }
+        return core.sessionIsAtShellPrompt(id: id)
+    }
+
+    func foregroundAgent() -> AgentKind? {
+        guard id != 0, !closed, !remote else { return nil }
+        return core.sessionForegroundAgent(id: id)
     }
 
     // MARK: OutputListener (Rust thread)

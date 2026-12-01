@@ -35,16 +35,22 @@ struct FenrirApp: App {
         .defaultSize(width: 1280, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Tab") { model.newTab() }.keyboardShortcut("n")
-                Button("Close Tab") { model.closeTab(model.activeTabID) }
-                    .keyboardShortcut("w", modifiers: [.command, .shift])
-                Button(model.shownDoc == nil ? "Close Session" : "Close File") {
-                    if let d = model.shownDoc { model.requestClose(file: d) } else if let s = model.selectedSession { model.requestClose(s) }
+                Button("New Session") { if let p = model.activeProject { model.newSession(in: p) } }
+                    .keyboardShortcut("n").disabled(model.activeProject == nil)
+                Button("New Terminal") { model.newTerminalInActiveSession() }
+                    .keyboardShortcut("t").disabled(model.activeProject == nil)
+                Button("New Machine Tab") { model.newTab() }
+                    .keyboardShortcut("n", modifiers: [.command, .option])
+                Divider()
+                Button(model.shownDoc != nil ? "Close File" : (model.selectedSession.map { $0.activeTerminalID != $0.id } == true ? "Close Terminal" : "Close Session")) {
+                    if let d = model.shownDoc { model.requestClose(file: d) }
+                    else if let s = model.selectedSession, s.activeTerminalID != s.id { model.requestCloseTerminal(s.activeTerminalID, in: s) }
+                    else if let s = model.selectedSession { model.requestClose(s) }
                 }
                 .keyboardShortcut("w").disabled(model.shownDoc == nil && model.selectedSession == nil)
+                Button("Close Tab") { model.closeTab(model.activeTabID) }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
                 Divider()
-                Button("New Session") { if let p = model.activeProject { model.newSession(in: p) } }
-                    .keyboardShortcut("t").disabled(model.activeProject == nil)
                 Button("Add Project…") { model.showAddProject = true }
                     .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(model.activeMachine == nil)
                 Button("Add Machine…") { if model.activeMachine != nil { model.newTab() }; model.showAddMachine = true }

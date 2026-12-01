@@ -36,6 +36,7 @@ enum SelfTest {
         Task { @MainActor in
             switch mode {
             case "claude": await claude(model)
+            case "agy": await agy(model)
             case "subagent": await SubagentSelfTest.run(model)
             case "shots": await Screenshots.run(model)
             case "demo": await DemoShots.run(model)
@@ -455,5 +456,94 @@ enum SelfTest {
             if item.state == .idle && item.lastMessage != nil { break }
         }
         log("--- terminal ---\n\(dump(model, id))")
+    }
+
+    /// End-to-end check for Antigravity CLI hooks, state accuracy (Working / AgentsRunning / Idle /
+    /// subagent isolation / shell-prompt watchdog), and auto-resume command generation.
+    private static func agy(_ model: AppModel) async {
+        guard let repo = ProcessInfo.processInfo.environment["FENRIR_REPO"] else {
+            log("FAIL FENRIR_REPO required"); return
+        }
+        let dir = tempDir("fenrir-agy-probe-\(Int(Date().timeIntervalSince1970))")
+        model.add(name: "agy-probe", path: dir, host: nil)
+        guard let id = model.selectedSessionID, let item = model.selectedSession else {
+            log("FAIL no session"); return
+        }
+        await pause(2)
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            log("\(ok ? "PASS" : "FAIL") \(name)\(detail.isEmpty ? "" : " (\(detail))")")
+        }
+        let hook = "\(repo)/scripts/fenrir-hook.cjs"
+        func sendHook(_ json: String) async {
+            let escaped = json.replacingOccurrences(of: "'", with: "'\\''")
+            type(model, id, "printf '%s' '\(escaped)' | node '\(hook)' --agy\n")
+            await pause(1.0)
+        }
+
+        // 1. SessionStart -> heardFromHook=true, Idle, agentKind=.agy
+        await sendHook(#"{"hookEventName":"SessionStart","conversationId":"conv-main","cwd":"\#(dir)","transcriptPath":"\#(dir)/t.jsonl"}"#)
+        check("SessionStart sets agy + Idle", item.heardFromHook && item.agentKind == .agy && item.state == .idle && item.claudeSession == "conv-main",
+              "state=\(item.state.label) agent=\(item.agentKind) sid=\(item.claudeSession ?? "nil")")
+
+        // 2. PreInvocation -> Working + title from lastUserInput
+        await sendHook(#"{"hookEventName":"PreInvocation","conversationId":"conv-main","cwd":"\#(dir)","lastUserInput":"Implement agy support"}"#)
+        check("PreInvocation sets Working + title", item.state == .working && item.title == "Implement agy support",
+              "state=\(item.state.label) title=\(item.title ?? "nil")")
+
+        // 3. Another conversation firing while parent is busy must NOT flip parent to Idle or overwrite main conversationId
+        await sendHook(#"{"hookEventName":"PreInvocation","conversationId":"conv-sub","cwd":"\#(dir)"}"#)
+        check("Other conversation while busy keeps main session", item.state == .working && item.claudeSession == "conv-main",
+              "state=\(item.state.label) sid=\(item.claudeSession ?? "nil")")
+        await sendHook(#"{"hookEventName":"Stop","conversationId":"conv-sub","cwd":"\#(dir)","fullyIdle":true}"#)
+        check("Other conversation Stop leaves parent Working", item.state == .working && item.claudeSession == "conv-main",
+              "state=\(item.state.label) sid=\(item.claudeSession ?? "nil")")
+
+        // 4. Parent Stop with fullyIdle=false -> AgentsRunning (not Idle yet)
+        await sendHook(#"{"hookEventName":"Stop","conversationId":"conv-main","cwd":"\#(dir)","fullyIdle":false}"#)
+        check("Stop(fullyIdle=false) -> AgentsRunning", item.state == .agentsRunning, "state=\(item.state.label)")
+
+        // 5. Parent Stop with fullyIdle=true -> Idle immediately (no 10s delay!)
+        await sendHook(#"{"hookEventName":"Stop","conversationId":"conv-main","cwd":"\#(dir)","fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}"#)
+        check("Stop(fullyIdle=true) -> Idle immediately", item.state == .idle, "state=\(item.state.label)")
+
+        // 6. Shell-prompt watchdog: if Working and terminal sits back at shell prompt for >= 2s -> Idle
+        await sendHook(#"{"hookEventName":"PreInvocation","conversationId":"conv-main","cwd":"\#(dir)"}"#)
+        check("Working before watchdog", item.state == .working, "state=\(item.state.label)")
+        await pause(3.2)
+        check("Shell-prompt watchdog resets stuck Working to Idle", item.state == .idle, "state=\(item.state.label)")
+
+        // 7. Auto-resume command and snapshot serialization
+        let snap = item.snapshot()
+        check("Snapshot keeps agentKind=agy and main conversationId", snap.agentKind == "agy" && snap.claudeSession == "conv-main",
+              "agentKind=\(snap.agentKind ?? "nil") sid=\(snap.claudeSession ?? "nil")")
+        let cmd1 = SessionStore.resumeCommand(agent: .agy, session: "conv-main", cwd: dir)
+        let cmd2 = SessionStore.resumeCommand(agent: .agy, session: nil, cwd: dir)
+        let cmd3 = SessionStore.resumeCommand(agent: .claude, session: "c-1", cwd: dir)
+        check("Resume commands", cmd1 == "cd '\(dir)' && agy --conversation 'conv-main'\n"
+              && cmd2 == "cd '\(dir)' && agy --continue\n"
+              && cmd3 == "cd '\(dir)' && claude --resume 'c-1'\n",
+              "cmd1=\(cmd1 ?? "nil") cmd2=\(cmd2 ?? "nil")")
+
+        // 8. Extra terminal isolation (⌘T): separate tracker, conversationId, ordinal, and snapshot
+        model.newTerminal(in: item)
+        await pause(1.5)
+        if let extra = item.extraTerminals.first {
+            let escaped = #"{"hookEventName":"PreInvocation","conversationId":"conv-extra","cwd":"\#(dir)"}"#.replacingOccurrences(of: "'", with: "'\\''")
+            type(model, extra.id, "printf '%s' '\(escaped)' | node '\(hook)' --agy\n")
+            await pause(1.0)
+            check("Extra terminal isolated from primary", extra.state == .working && extra.claudeSession == "conv-extra"
+                  && item.primaryState == .idle && item.claudeSession == "conv-main" && item.state == .working,
+                  "extra=\(extra.state.label)/\(extra.claudeSession ?? "nil") primary=\(item.primaryState.label)/\(item.claudeSession ?? "nil") agg=\(item.state.label)")
+            let snap2 = item.snapshot()
+            check("Snapshot preserves extra terminal state & ordinal", snap2.extraTerminals?.count == 1
+                  && snap2.extraTerminals?.first?.claudeSession == "conv-extra"
+                  && snap2.extraTerminals?.first?.ordinal == extra.ordinal,
+                  "extras=\(snap2.extraTerminals?.count ?? 0) extraSid=\(snap2.extraTerminals?.first?.claudeSession ?? "nil")")
+            model.closeTerminal(extra.id, in: item)
+            check("Closing busy extra terminal restores aggregate Idle", item.extraTerminals.isEmpty && item.state == .idle,
+                  "state=\(item.state.label)")
+        } else {
+            check("Extra terminal created", false)
+        }
     }
 }

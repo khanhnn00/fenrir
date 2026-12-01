@@ -18,8 +18,8 @@ enum Screenshots {
         func ev(_ kind: EventKind, _ p: String, _ msg: String? = nil) {
             let proj = model.projects.first { $0.name == p }!
             let s = model.sessions(of: proj).first!
-            model.handle(HookEvent(kind: kind, cwd: proj.path, claudeSession: "seed", fenrirSession: s.id, projectId: proj.id,
-                                   message: msg, tsMs: Int64(Date().timeIntervalSince1970 * 1000) - 130_000, agentId: nil, agentType: nil, agents: nil, title: nil, prompt: nil, ordinal: nil, tmuxSession: nil))
+            model.handle(HookEvent(agent: .claude, kind: kind, cwd: proj.path, claudeSession: "seed", fenrirSession: s.id, projectId: proj.id,
+                                   message: msg, tsMs: Int64(Date().timeIntervalSince1970 * 1000) - 130_000, agentId: nil, agentType: nil, agents: nil, title: nil, prompt: nil, ordinal: nil, tmuxSession: nil, transcriptPath: nil, fullyIdle: nil, terminationReason: nil))
         }
         ev(.working, "gtm")
         ev(.idle, "fenrir")

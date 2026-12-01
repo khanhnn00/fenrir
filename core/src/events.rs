@@ -4,15 +4,24 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum)]
+pub enum AgentKind {
+    #[default]
+    Claude,
+    Agy,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum EventKind {
-    /// UserPromptSubmit: the agent started working.
+    /// SessionStart (Antigravity CLI): the agent session initialized.
+    SessionStart,
+    /// UserPromptSubmit (Claude) / PreInvocation (Antigravity): the agent started working.
     Working,
     /// Stop: the agent finished and is idle.
     Idle,
     /// Notification: the agent needs input.
     NeedsInput,
-    /// SubagentStart: a subagent began.
+    /// SubagentStart (Claude) / PostToolUse invoke_subagent (Antigravity): a subagent began.
     SubagentStart,
     /// SubagentStop: a subagent finished.
     SubagentStop,
@@ -38,6 +47,7 @@ pub struct AgentInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HookEvent {
+    pub agent: AgentKind,
     pub kind: EventKind,
     pub cwd: String,
     pub claude_session: String,
@@ -54,16 +64,24 @@ pub struct HookEvent {
     pub agents: Option<Vec<AgentInfo>>,
     /// Conversation name (user-set or generated) read from the transcript by the hook.
     pub title: Option<String>,
-    /// UserPromptSubmit: the prompt that was submitted, shortened by the hook.
+    /// UserPromptSubmit / PreInvocation: the prompt that was submitted, shortened by the hook.
     pub prompt: Option<String>,
     /// Session number inside the project, from the Fenrir tmux session name the hook ran in (remote sessions).
     pub ordinal: Option<u32>,
     /// tmux session the hook ran in (TMUX set), whatever its name.
     pub tmux_session: Option<String>,
+    /// Transcript file path reported by the hook, when available.
+    pub transcript_path: Option<String>,
+    /// Antigravity Stop: false while background tasks / subagents are still running.
+    pub fully_idle: Option<bool>,
+    /// Antigravity Stop: why execution terminated (e.g. NO_TOOL_CALL, USER_CANCELED, ERROR).
+    pub termination_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Raw {
+    #[serde(default)]
+    agent: Option<String>,
     cwd: String,
     #[serde(default)]
     session_id: String,
@@ -86,6 +104,12 @@ struct Raw {
     prompt: Option<String>,
     #[serde(default)]
     tmux_session: Option<String>,
+    #[serde(default)]
+    transcript_path: Option<String>,
+    #[serde(default)]
+    fully_idle: Option<bool>,
+    #[serde(default)]
+    termination_reason: Option<String>,
 }
 
 fn canon(p: &str) -> PathBuf {
@@ -132,8 +156,13 @@ pub fn parse_line(line: &str, projects: &[Project]) -> Option<HookEvent> {
 /// Same, for a line tailed from `host`: the cwd is matched against that host's projects.
 pub fn parse_line_on(line: &str, projects: &[Project], host: Option<&str>) -> Option<HookEvent> {
     let raw: Raw = serde_json::from_str(line.trim()).ok()?;
+    let agent = match raw.agent.as_deref() {
+        Some("agy") => AgentKind::Agy,
+        _ => AgentKind::Claude,
+    };
     let kind = match raw.event.as_str() {
-        "UserPromptSubmit" => EventKind::Working,
+        "SessionStart" if agent == AgentKind::Agy => EventKind::SessionStart,
+        "UserPromptSubmit" | "PreInvocation" => EventKind::Working,
         "Stop" => EventKind::Idle,
         // The idle reminder ("Claude is waiting for your input") only means the turn is over; real prompts ask for permission.
         "Notification" if raw.message.as_deref().is_some_and(|m| m.contains("waiting for your input")) => EventKind::Idle,
@@ -150,6 +179,7 @@ pub fn parse_line_on(line: &str, projects: &[Project], host: Option<&str>) -> Op
     // Fenrir names its tmux sessions `fenrir-<name>-<project id>-<ordinal>`: an exact project and session.
     let from_tmux = raw.tmux_session.as_deref().and_then(fenrir_tmux_ids);
     Some(HookEvent {
+        agent,
         kind,
         project_id: match (from_tmux, host) {
             (Some((pid, _)), _) if projects.iter().any(|p| p.id == pid) => Some(pid),
@@ -168,6 +198,9 @@ pub fn parse_line_on(line: &str, projects: &[Project], host: Option<&str>) -> Op
         agents: raw.agents,
         title: raw.title.filter(|t| !t.is_empty()),
         prompt: raw.prompt.filter(|t| !t.is_empty()),
+        transcript_path: raw.transcript_path.filter(|p| !p.is_empty()),
+        fully_idle: raw.fully_idle,
+        termination_reason: raw.termination_reason.filter(|r| !r.is_empty()),
     })
 }
 
@@ -311,5 +344,28 @@ mod tests {
         assert_eq!(idle.kind, EventKind::Idle);
         let ask = parse_line(r#"{"cwd":"/x","event":"Notification","message":"Claude needs your permission to use Bash"}"#, &[]).unwrap();
         assert_eq!(ask.kind, EventKind::NeedsInput);
+    }
+
+    #[test]
+    fn parses_agy_lifecycle_and_subagent_events() {
+        let ps = [proj(3, "/work/a")];
+        let s = parse_line(
+            r#"{"agent":"agy","cwd":"/work/a","session_id":"conv-1","event":"SessionStart","ts":10,"fenrir_session":"2","transcript_path":"/t/transcript.jsonl"}"#,
+            &ps,
+        ).unwrap();
+        assert_eq!((s.agent, s.kind, s.project_id, s.fenrir_session), (AgentKind::Agy, EventKind::SessionStart, Some(3), Some(2)));
+        assert_eq!(s.transcript_path.as_deref(), Some("/t/transcript.jsonl"));
+
+        let w = parse_line(
+            r#"{"agent":"agy","cwd":"/work/a","session_id":"conv-1","event":"PreInvocation","prompt":"fix bug","ts":20}"#,
+            &ps,
+        ).unwrap();
+        assert_eq!((w.agent, w.kind, w.prompt.as_deref()), (AgentKind::Agy, EventKind::Working, Some("fix bug")));
+
+        let st = parse_line(
+            r#"{"agent":"agy","cwd":"/work/a","session_id":"conv-1","event":"Stop","fully_idle":false,"termination_reason":"NO_TOOL_CALL","ts":30}"#,
+            &ps,
+        ).unwrap();
+        assert_eq!((st.kind, st.fully_idle, st.termination_reason.as_deref()), (EventKind::Idle, Some(false), Some("NO_TOOL_CALL")));
     }
 }
