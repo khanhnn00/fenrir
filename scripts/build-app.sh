@@ -35,6 +35,7 @@ mkdir -p "$APPDIR/Contents/MacOS" "$APPDIR/Contents/Resources"
 unlink "$APPDIR/Contents/MacOS/Fenrir" 2>/dev/null || true
 cp "$B/Fenrir" "$APPDIR/Contents/MacOS/Fenrir"
 cp "$ROOT/design/Fenrir.icns" "$APPDIR/Contents/Resources/Fenrir.icns"
+cp /System/Library/Sounds/Glass.aiff "$APPDIR/Contents/Resources/Glass.aiff"
 cat > "$APPDIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
